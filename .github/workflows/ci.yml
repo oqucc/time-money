@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Ядро — unit и интеграционные тесты
+    runs-on: ubuntu-latest
+    env:
+      LAUNCHER: v16.1.0-2026-11-20-03-19
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust + wasm32
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: PocketIC server
+        run: |
+          curl -fsSL -o launcher.tgz "https://github.com/dfinity/icp-cli-network-launcher/releases/download/${LAUNCHER}/icp-cli-network-launcher-x86_64-linux-${LAUNCHER}.tar.gz"
+          tar xzf launcher.tgz
+          echo "POCKET_IC_BIN=$PWD/icp-cli-network-launcher-x86_64-linux-${LAUNCHER}/pocket-ic" >> "$GITHUB_ENV"
+      - name: Clippy
+        run: cargo clippy -p time_core -- -D warnings
+      - name: Тесты
+        run: scripts/test.sh
+      - name: Candid-интерфейс совпадает с кодом
+        run: |
+          cargo install candid-extractor --locked
+          candid-extractor target/wasm32-unknown-unknown/release/time_core.wasm > /tmp/time_core.did
+          diff -u src/time_core/time_core.did /tmp/time_core.did
+
+  frontend:
+    name: Фронтенд — типы и сборка
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/frontend/package-lock.json
+      - run: npm --prefix src/frontend ci
+      - run: npm --prefix src/frontend run build
+      - name: Dev-вход вырезан из продакшен-сборки
+        run: "! grep -l 'get(\"dev\")' src/frontend/dist/assets/*.js"

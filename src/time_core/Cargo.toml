@@ -1,0 +1,17 @@
+[package]
+name = "time_core"
+version = "0.1.0"
+edition = "2021"
+description = "ВРЕМЯ ДЕНЬГИ — монетарное ядро: генезис времени, регулятор, оракул корзины, верификация"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+candid = { workspace = true }
+ic-cdk = { workspace = true }
+ic-cdk-timers = { workspace = true }
+ic-stable-structures = { workspace = true }
+icrc-ledger-types = { workspace = true }
+serde = { workspace = true }
+ciborium = { workspace = true }

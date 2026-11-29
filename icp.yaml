@@ -1,0 +1,32 @@
+# ВРЕМЯ ДЕНЬГИ — конфигурация icp-cli.
+# Первый деплой (создание канистр + инициализация леджера) — через scripts/deploy.sh.
+# Последующие обновления — обычный `icp deploy`.
+
+canisters:
+  # Монетарное ядро: генезис времени, регулятор, оракул корзины, верификация.
+  - name: time_core
+    recipe:
+      type: "@dfinity/rust@v3.3.0"
+      configuration:
+        candid: src/time_core/time_core.did
+    init_args: "(null)"
+
+  # Официальный ICRC-леджер DFINITY без изменений. Minting account — канистра time_core.
+  # Аргументы первой установки генерирует scripts/deploy.sh (нужен ID time_core).
+  - name: ledger
+    build:
+      steps:
+        - type: pre-built
+          url: https://github.com/dfinity/ic/releases/download/ledger-suite-icrc-2026-03-09/ic-icrc1-ledger.wasm.gz
+          sha256: 354dd6ecfdc72b5409805b31dea22c9db11df6e14095a5a68924eb63535e6d8a
+    upgrade_args: "(variant { Upgrade = null })"
+
+  # Фронтенд (certified assets).
+  - name: frontend
+    recipe:
+      type: "@dfinity/static-site@v1.0.0"
+      configuration:
+        dir: src/frontend/dist
+        build:
+          - npm --prefix src/frontend ci
+          - npm --prefix src/frontend run build

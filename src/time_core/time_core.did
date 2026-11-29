@@ -1,0 +1,188 @@
+type ClaimOk = record { block_index : nat; amount_e8s : nat64 };
+type Country = record {
+  // SHA-256 файла отчёта (hex) — чтобы любой мог сверить источник.
+  source_sha256 : text;
+  updated_at : nat64;
+  updated_by : principal;
+  // Отчётный период, напр. «2026-10».
+  period : text;
+  // ISO-код страны, напр. «MX».
+  code : text;
+  name : text;
+  // Ссылка на официальный отчёт.
+  source_url : text;
+  // ISO-код валюты, напр. «MXN».
+  currency : text;
+  // Минимальная корзина на человека в месяц, местная валюта × 1000.
+  basket_local_milli : nat64;
+  // Курс: единиц местной валюты за 1 USD × 1_000_000.
+  local_per_usd_micro : nat64;
+};
+type CountryInput = record {
+  source_sha256 : text;
+  period : text;
+  code : text;
+  name : text;
+  source_url : text;
+  currency : text;
+  basket_local_milli : nat64;
+  local_per_usd_micro : nat64;
+};
+type CountryView = record { country : Country; basket_usd_micro : nat64 };
+type InitArgs = record {
+  // Владелец (основатель). По умолчанию — тот, кто устанавливает канистру.
+  owner : opt principal;
+  // Явный ID леджера (для тестов). Иначе — переменная окружения канистры.
+  ledger : opt principal;
+};
+type KPoint = record { start_ns : nat64; k_ppm : nat64 };
+type MarketPrice = record {
+  updated_at : nat64;
+  // Источник: в прототипе — «manual»; далее — пулы DEX (TWAP).
+  source : text;
+  // Цена 1 TIME в micro-USD. 0 — цены нет.
+  price_usd_micro : nat64;
+};
+type MeView = record {
+  claims : nat32;
+  "principal" : principal;
+  verified : bool;
+  provider : opt text;
+  claimed_e8s : nat64;
+  // Можно получить сейчас (только у верифицированных).
+  claimable_e8s : nat64;
+  // Если задано — начисление остановится в этот момент (лимит до верификации).
+  accrual_stops_at : opt nat64;
+  // Начислено к `server_time_ns` (учтённое + неучтённое), e8s.
+  accrued_e8s : nat64;
+  server_time_ns : nat64;
+  verified_at : opt nat64;
+  // Текущая скорость начисления, e8s в час (= k · 1 TIME/час).
+  rate_e8s_per_hour : nat64;
+  registered_at : opt nat64;
+  registered : bool;
+};
+type OracleView = record {
+  // Сколько дней реально учтено в средней (прогрев до `sma_days`).
+  sma_days_counted : nat32;
+  newest_update_at : opt nat64;
+  // Медиана корзин сейчас, micro-USD/мес.
+  median_now_usd_micro : opt nat64;
+  // Целевая цена T за 1 TIME, micro-USD.
+  target_price_usd_micro : opt nat64;
+  // История дневных медиан: (день от эпохи, micro-USD).
+  history : vec record { nat64; nat64 };
+  countries : vec CountryView;
+  // Скользящая средняя (индекс I), micro-USD/мес.
+  sma_usd_micro : opt nat64;
+};
+// Параметры регулятора, оракула и защиты. Все доли — в ppm (1_000_000 = 1.0).
+type Params = record {
+  // Окно скользящей средней, дней.
+  sma_days : nat32;
+  // Верхняя граница множителя k (≤ 1.0 до решения по P > T).
+  k_max_ppm : nat64;
+  // Максимальный скачок корзины страны за одно обновление без флага force.
+  max_basket_jump_ppm : nat64;
+  // Лимит регистраций в час (защита от спама: вычисления оплачивает проект).
+  registrations_per_hour : nat32;
+  // Рыночная цена старше этого считается устаревшей (безопасный режим), сек.
+  price_max_age_secs : nat64;
+  // Данные оракула старше этого считаются устаревшими (безопасный режим), сек.
+  oracle_max_age_secs : nat64;
+  // Лимит накопления до верификации, сек (решение: 30 дней).
+  preverify_cap_secs : nat64;
+  // Нижняя граница множителя k.
+  k_min_ppm : nat64;
+  // Минимум стран в корзине для работы регулятора.
+  min_countries : nat32;
+  // Максимальное изменение k за один шаг регулятора.
+  max_step_ppm : nat64;
+  // Чувствительность регулятора α.
+  alpha_ppm : nat64;
+  // Минимальный интервал между шагами регулятора, сек.
+  tick_interval_secs : nat64;
+};
+type RegulatorState = record {
+  status : RegulatorStatus;
+  last_price_usd_micro : nat64;
+  last_target_usd_micro : nat64;
+  last_tick_at : nat64;
+};
+type RegulatorStatus = variant {
+  // Нормальная работа.
+  Active;
+  // Безопасный режим: k заморожен. Причина — для журнала и интерфейса.
+  SafeMode : text;
+  // Регулятор ещё ни разу не запускался.
+  NotStarted;
+};
+type Result = variant { Ok : TickReport; Err : text };
+type Result_1 = variant { Ok; Err : text };
+type Result_2 = variant { Ok : ClaimOk; Err : text };
+type Result_3 = variant { Ok : CountryView; Err : text };
+type Result_4 = variant { Ok : MeView; Err : text };
+type Role = record { is_admin : bool; is_owner : bool };
+type StatsView = record {
+  minted_e8s : nat64;
+  verified : nat64;
+  in_flight_e8s : nat64;
+  treasury_e8s : nat64;
+  unresolved_e8s : nat64;
+  regulator : RegulatorState;
+  server_time_ns : nat64;
+  ledger : opt principal;
+  users : nat64;
+  market : MarketPrice;
+  k_ppm : nat64;
+  params : Params;
+};
+type TickReport = record {
+  status : RegulatorStatus;
+  k_after_ppm : nat64;
+  price_usd_micro : opt nat64;
+  target_usd_micro : opt nat64;
+  k_before_ppm : nat64;
+};
+type UserRow = record {
+  "principal" : principal;
+  claimed_e8s : nat64;
+  verified_at : opt nat64;
+  registered_at : nat64;
+};
+service : (opt InitArgs) -> {
+  admin_list_users : (nat64, nat64) -> (vec UserRow) query;
+  // Внеочередной шаг регулятора (администратор). Ограничение шага k действует всегда.
+  admin_regulator_tick : () -> (Result);
+  admin_revoke_verification : (principal) -> (Result_1);
+  // Прототип: рыночная цена вводится вручную (пула на DEX ещё нет).
+  admin_set_market_price : (nat64) -> (Result_1);
+  // Прототип: администратор отмечает пользователя как верифицированного.
+  // `nullifier` — уникальный идентификатор человека у провайдера (для World ID —
+  // nullifier hash из доказательства). Повторно использовать его нельзя.
+  admin_verify : (principal, text) -> (Result_1);
+  // Выпустить накопленное время в леджер.
+  // 
+  // Порядок (saga): учесть начисление → списать pending ДО await → выпуск →
+  // при отказе леджера вернуть pending. Ответ леджера с неизвестным исходом
+  // (ошибка декодирования) НЕ компенсируется, а уходит в сверку: двойной выпуск
+  // хуже задержки.
+  claim : () -> (Result_2);
+  get_k_history : (nat32) -> (vec KPoint) query;
+  get_me : () -> (MeView) query;
+  get_oracle : () -> (OracleView) query;
+  get_stats : () -> (StatsView) query;
+  list_admins : () -> (vec principal) query;
+  my_role : () -> (Role) query;
+  oracle_remove_country : (text) -> (Result_1);
+  // Внести или обновить корзину страны (этап 1: ручной ввод с указанием источника).
+  // Скачок больше `max_basket_jump_ppm` отклоняется без `force` — защита от опечаток.
+  oracle_upsert_country : (CountryInput, bool) -> (Result_3);
+  owner_add_admin : (principal) -> (Result_1);
+  owner_remove_admin : (principal) -> (Result_1);
+  owner_set_params : (Params) -> (Result_1);
+  register : () -> (Result_4);
+  // Точка подключения World ID. В прототипе отключена: проверка zk-доказательства
+  // в канистре — отдельный этап (раздел 5.3 ж документа архитектуры).
+  verify_world_id : (text) -> (Result_1);
+}

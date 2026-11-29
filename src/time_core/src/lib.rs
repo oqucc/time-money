@@ -1,0 +1,913 @@
+//! ВРЕМЯ ДЕНЬГИ — монетарное ядро (прототип v0).
+//!
+//! Модули ядра в одной канистре (разделение на канистры — когда появится реальная
+//! верификация World ID с проверкой zk-доказательств):
+//! - генезис времени с ленивым начислением через накопительный индекс;
+//! - лимит накопления до верификации (30 дней);
+//! - регулятор множителя k по рыночной цене и индексу корзины;
+//! - оракул минимальных корзин (медиана стран → USD → SMA за 50 дней);
+//! - реестр верификации (в прототипе — заглушка: отметку ставит администратор);
+//! - выпуск TIME в стандартный ICRC-леджер DFINITY (эта канистра — minting account).
+//!
+//! Все данные — в stable memory (`ic-stable-structures`), `pre_upgrade` не нужен.
+
+pub mod math;
+pub mod types;
+
+use candid::{Nat, Principal};
+use ic_cdk::api::{msg_caller, time};
+use ic_cdk::call::Call;
+use ic_cdk::{init, post_upgrade, query, update};
+use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
+use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap, StableCell};
+use icrc_ledger_types::icrc1::account::Account;
+use icrc_ledger_types::icrc1::transfer::{Memo, TransferArg, TransferError};
+use math::*;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::time::Duration;
+use types::*;
+
+type Memory = VirtualMemory<DefaultMemoryImpl>;
+
+const SCHEMA_VERSION: u32 = 1;
+const MAX_COUNTRIES: u64 = 32;
+const MAX_ADMINS: usize = 10;
+const HISTORY_RESPONSE_DAYS: u64 = 120;
+const TIMER_PERIOD: Duration = Duration::from_secs(3_600);
+
+// Каждой структуре — свой MemoryId. НИКОГДА не переиспользовать номера.
+const MEM_CONFIG: MemoryId = MemoryId::new(0);
+const MEM_USERS: MemoryId = MemoryId::new(1);
+const MEM_NULLIFIERS: MemoryId = MemoryId::new(2);
+const MEM_SEGMENTS: MemoryId = MemoryId::new(3);
+const MEM_MARKET: MemoryId = MemoryId::new(4);
+const MEM_REGULATOR: MemoryId = MemoryId::new(5);
+const MEM_TOTALS: MemoryId = MemoryId::new(6);
+const MEM_COUNTRIES: MemoryId = MemoryId::new(7);
+const MEM_ORACLE_HISTORY: MemoryId = MemoryId::new(8);
+
+thread_local! {
+    static MM: RefCell<MemoryManager<DefaultMemoryImpl>> =
+        RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
+
+    static CONFIG: RefCell<StableCell<Config, Memory>> = RefCell::new(StableCell::init(
+        mem(MEM_CONFIG),
+        Config {
+            schema_version: SCHEMA_VERSION,
+            owner: Principal::anonymous(),
+            admins: vec![],
+            ledger: None,
+            params: Params::default(),
+        },
+    ));
+    static USERS: RefCell<StableBTreeMap<StoredPrincipal, User, Memory>> =
+        RefCell::new(StableBTreeMap::init(mem(MEM_USERS)));
+    /// «провайдер:nullifier» → principal. Nullifier сжигается навсегда.
+    static NULLIFIERS: RefCell<StableBTreeMap<String, StoredPrincipal, Memory>> =
+        RefCell::new(StableBTreeMap::init(mem(MEM_NULLIFIERS)));
+    /// Отрезки k(t), ключ — начало отрезка (нс).
+    static SEGMENTS: RefCell<StableBTreeMap<u64, Segment, Memory>> =
+        RefCell::new(StableBTreeMap::init(mem(MEM_SEGMENTS)));
+    static MARKET: RefCell<StableCell<MarketPrice, Memory>> =
+        RefCell::new(StableCell::init(mem(MEM_MARKET), MarketPrice::default()));
+    static REGULATOR: RefCell<StableCell<RegulatorState, Memory>> =
+        RefCell::new(StableCell::init(mem(MEM_REGULATOR), RegulatorState::default()));
+    static TOTALS: RefCell<StableCell<Totals, Memory>> =
+        RefCell::new(StableCell::init(mem(MEM_TOTALS), Totals::default()));
+    static COUNTRIES: RefCell<StableBTreeMap<String, Country, Memory>> =
+        RefCell::new(StableBTreeMap::init(mem(MEM_COUNTRIES)));
+    /// День от эпохи → медиана корзин (micro-USD/мес).
+    static ORACLE_HISTORY: RefCell<StableBTreeMap<u64, u64, Memory>> =
+        RefCell::new(StableBTreeMap::init(mem(MEM_ORACLE_HISTORY)));
+
+    // ── Состояние в heap: сбрасывается при обновлении, это допустимо ──
+    /// Пользователи с незавершённым выпуском (защита от реентерабельности).
+    static IN_FLIGHT: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
+    /// (час от эпохи, число регистраций в этом часе).
+    static REG_WINDOW: RefCell<(u64, u32)> = const { RefCell::new((0, 0)) };
+}
+
+fn mem(id: MemoryId) -> Memory {
+    MM.with(|m| m.borrow().get(id))
+}
+
+// ───────────────────────────── Доступ к состоянию ─────────────────────────────
+
+fn config() -> Config {
+    CONFIG.with(|c| c.borrow().get().clone())
+}
+fn params() -> Params {
+    config().params
+}
+fn update_config(f: impl FnOnce(&mut Config)) {
+    CONFIG.with(|c| {
+        let mut cfg = c.borrow().get().clone();
+        f(&mut cfg);
+        c.borrow_mut().set(cfg);
+    });
+}
+fn totals() -> Totals {
+    TOTALS.with(|t| t.borrow().get().clone())
+}
+fn update_totals(f: impl FnOnce(&mut Totals)) {
+    TOTALS.with(|t| {
+        let mut v = t.borrow().get().clone();
+        f(&mut v);
+        t.borrow_mut().set(v);
+    });
+}
+fn get_user(p: Principal) -> Option<User> {
+    USERS.with(|u| u.borrow().get(&StoredPrincipal(p)))
+}
+fn put_user(p: Principal, user: User) {
+    USERS.with(|u| u.borrow_mut().insert(StoredPrincipal(p), user));
+}
+
+fn ledger_id() -> Option<Principal> {
+    if let Some(l) = config().ledger {
+        return Some(l);
+    }
+    const VAR: &str = "PUBLIC_CANISTER_ID:ledger";
+    if ic_cdk::api::env_var_name_exists(VAR) {
+        Principal::from_text(ic_cdk::api::env_var_value(VAR)).ok()
+    } else {
+        None
+    }
+}
+
+// ───────────────────────────── Права доступа ─────────────────────────────
+
+fn require_authenticated() -> Result<(), String> {
+    if msg_caller() == Principal::anonymous() {
+        return Err("Требуется вход через Internet Identity".into());
+    }
+    Ok(())
+}
+
+fn is_owner(p: &Principal) -> bool {
+    *p != Principal::anonymous() && config().owner == *p
+}
+
+fn is_admin(p: &Principal) -> bool {
+    let cfg = config();
+    *p != Principal::anonymous() && (cfg.owner == *p || cfg.admins.contains(p))
+}
+
+fn require_owner() -> Result<(), String> {
+    require_authenticated()?;
+    if !is_owner(&msg_caller()) {
+        return Err("Только владелец".into());
+    }
+    Ok(())
+}
+
+fn require_admin() -> Result<(), String> {
+    require_authenticated()?;
+    if !is_admin(&msg_caller()) {
+        return Err("Только администратор".into());
+    }
+    Ok(())
+}
+
+/// Блокировка на время выпуска: второй claim того же пользователя отклоняется,
+/// пока первый ждёт ответа леджера. `Drop` снимает блокировку даже при trap в callback.
+struct CallerGuard(Principal);
+impl CallerGuard {
+    fn new(p: Principal) -> Result<Self, String> {
+        IN_FLIGHT.with(|s| {
+            if !s.borrow_mut().insert(p) {
+                return Err("Предыдущий запрос ещё обрабатывается".into());
+            }
+            Ok(CallerGuard(p))
+        })
+    }
+}
+impl Drop for CallerGuard {
+    fn drop(&mut self) {
+        IN_FLIGHT.with(|s| {
+            s.borrow_mut().remove(&self.0);
+        });
+    }
+}
+
+// ───────────────────────────── Индекс начисления ─────────────────────────────
+
+fn current_segment() -> SegmentMath {
+    SEGMENTS.with(|s| {
+        s.borrow()
+            .last_key_value()
+            .map(|(_, v)| v.into())
+            .expect("segments initialized in init")
+    })
+}
+
+fn segment_at(t: u64) -> SegmentMath {
+    SEGMENTS.with(|s| {
+        let s = s.borrow();
+        s.iter_from_prev_key(&t.saturating_add(1))
+            .next()
+            .map(|e| e.value().into())
+            .or_else(|| s.first_key_value().map(|(_, v)| v.into()))
+            .expect("segments initialized in init")
+    })
+}
+
+fn indices_at(t: u64) -> (u128, u128) {
+    let seg = segment_at(t);
+    seg.indices_at(t.max(seg.start_ns))
+}
+
+/// Начисление за [from, to): (пользователю, казне), e8s.
+fn accrual_between(from: u64, to: u64) -> (u64, u64) {
+    if to <= from {
+        return (0, 0);
+    }
+    let (a0, t0) = indices_at(from);
+    let (a1, t1) = indices_at(to);
+    (index_delta_to_e8s(a0, a1), index_delta_to_e8s(t0, t1))
+}
+
+fn push_segment(now: u64, new_k: u64) {
+    let next = current_segment().next(now, new_k);
+    SEGMENTS.with(|s| s.borrow_mut().insert(now, next.into()));
+}
+
+/// Учесть начисление пользователя до `now` (с учётом лимита до верификации).
+/// Возвращает долю казны за учтённый период.
+fn settle(user: &mut User, now: u64, cap_ns: u64) -> u64 {
+    let end = accrual_window_end(now, user.registered_at, user.verified_at.is_some(), cap_ns);
+    if end <= user.settled_until {
+        return 0;
+    }
+    let (du, dt) = accrual_between(user.settled_until, end);
+    user.pending_e8s = user.pending_e8s.saturating_add(du);
+    user.settled_until = end;
+    dt
+}
+
+// ───────────────────────────── Жизненный цикл ─────────────────────────────
+
+fn start_timer() {
+    ic_cdk_timers::set_timer_interval(TIMER_PERIOD, || async {
+        // Шаг регулятора не чаще tick_interval_secs; ошибка «рано» — норма.
+        let _ = regulator_tick(time(), false);
+    });
+}
+
+#[init]
+fn init(args: Option<InitArgs>) {
+    let args = args.unwrap_or_default();
+    let owner = args.owner.unwrap_or_else(msg_caller);
+    if owner == Principal::anonymous() {
+        // Анонимный владелец = канистрой никто не управляет. Деплой с anonymous
+        // identity должен падать сразу, а не тихо оставлять ядро без хозяина.
+        ic_cdk::trap("Владелец не может быть анонимным: деплойте именованной identity или передайте owner");
+    }
+    update_config(|c| {
+        c.schema_version = SCHEMA_VERSION;
+        c.owner = owner;
+        c.ledger = args.ledger;
+    });
+    let now = time();
+    SEGMENTS.with(|s| {
+        if s.borrow().is_empty() {
+            s.borrow_mut().insert(now, Segment { start_ns: now, a_start: 0, t_start: 0, k_ppm: PPM });
+        }
+    });
+    start_timer();
+}
+
+#[post_upgrade]
+fn post_upgrade(args: Option<InitArgs>) {
+    // Данные уже в stable memory. Аргументы при обновлении меняют только ID леджера,
+    // если он передан явно; владелец при обновлении не меняется.
+    if let Some(InitArgs { ledger: Some(l), .. }) = args {
+        update_config(|c| c.ledger = Some(l));
+    }
+    update_config(|c| c.schema_version = SCHEMA_VERSION);
+    start_timer();
+}
+
+// ───────────────────────────── Пользователь ─────────────────────────────
+
+#[update(guard = "require_authenticated")]
+fn register() -> Result<MeView, String> {
+    let caller = msg_caller();
+    let now = time();
+    if get_user(caller).is_none() {
+        let limit = params().registrations_per_hour;
+        let hour = now / NS_PER_HOUR;
+        REG_WINDOW.with(|w| {
+            let mut w = w.borrow_mut();
+            if w.0 != hour {
+                *w = (hour, 0);
+            }
+            if w.1 >= limit {
+                return Err("Слишком много регистраций, попробуйте позже".to_string());
+            }
+            w.1 += 1;
+            Ok(())
+        })?;
+        put_user(
+            caller,
+            User {
+                registered_at: now,
+                verified_at: None,
+                provider: None,
+                settled_until: now,
+                pending_e8s: 0,
+                claimed_e8s: 0,
+                claims: 0,
+            },
+        );
+        update_totals(|t| t.users += 1);
+    }
+    Ok(me_view(caller, now))
+}
+
+fn me_view(p: Principal, now: u64) -> MeView {
+    let cap = params().preverify_cap_secs * NS_PER_SEC;
+    let k = current_segment().k_ppm;
+    match get_user(p) {
+        None => MeView {
+            principal: p,
+            registered: false,
+            registered_at: None,
+            verified: false,
+            verified_at: None,
+            provider: None,
+            accrued_e8s: 0,
+            claimable_e8s: 0,
+            claimed_e8s: 0,
+            claims: 0,
+            rate_e8s_per_hour: 0,
+            accrual_stops_at: None,
+            server_time_ns: now,
+        },
+        Some(mut u) => {
+            let verified = u.verified_at.is_some();
+            settle(&mut u, now, cap); // только для расчёта, не сохраняется
+            let stops_at = (!verified).then(|| u.registered_at.saturating_add(cap));
+            let active = verified || stops_at.is_some_and(|s| now < s);
+            MeView {
+                principal: p,
+                registered: true,
+                registered_at: Some(u.registered_at),
+                verified,
+                verified_at: u.verified_at,
+                provider: u.provider.clone(),
+                accrued_e8s: u.pending_e8s,
+                claimable_e8s: if verified { u.pending_e8s } else { 0 },
+                claimed_e8s: u.claimed_e8s,
+                claims: u.claims,
+                rate_e8s_per_hour: if active { k * E8S_PER_TIME / PPM } else { 0 },
+                accrual_stops_at: stops_at,
+                server_time_ns: now,
+            }
+        }
+    }
+}
+
+#[query]
+fn get_me() -> MeView {
+    me_view(msg_caller(), time())
+}
+
+/// Выпустить накопленное время в леджер.
+///
+/// Порядок (saga): учесть начисление → списать pending ДО await → выпуск →
+/// при отказе леджера вернуть pending. Ответ леджера с неизвестным исходом
+/// (ошибка декодирования) НЕ компенсируется, а уходит в сверку: двойной выпуск
+/// хуже задержки.
+#[update(guard = "require_authenticated")]
+async fn claim() -> Result<ClaimOk, String> {
+    let caller = msg_caller();
+    let _guard = CallerGuard::new(caller)?;
+    let now = time();
+    let ledger = ledger_id().ok_or("Леджер не настроен")?;
+    let cap = params().preverify_cap_secs * NS_PER_SEC;
+
+    let mut user = get_user(caller).ok_or("Сначала зарегистрируйтесь")?;
+    if user.verified_at.is_none() {
+        return Err("Накопленное время разблокируется после верификации".into());
+    }
+    let treasury = settle(&mut user, now, cap);
+    let amount = user.pending_e8s;
+    if amount == 0 {
+        put_user(caller, user);
+        update_totals(|t| t.treasury_e8s = t.treasury_e8s.saturating_add(treasury));
+        return Err("Пока нечего получать".into());
+    }
+    user.pending_e8s = 0;
+    put_user(caller, user);
+    let seq = {
+        let mut seq = 0;
+        update_totals(|t| {
+            t.treasury_e8s = t.treasury_e8s.saturating_add(treasury);
+            t.in_flight_e8s = t.in_flight_e8s.saturating_add(amount);
+            t.claim_seq += 1;
+            seq = t.claim_seq;
+        });
+        seq
+    };
+
+    let arg = TransferArg {
+        from_subaccount: None,
+        to: Account { owner: caller, subaccount: None },
+        amount: Nat::from(amount),
+        fee: None, // выпуск из minting account — без комиссии
+        memo: Some(Memo::from(seq)),
+        created_at_time: Some(now),
+    };
+    // Леджер — наша доверенная канистра: unbounded wait гарантирует ответ.
+    let response = Call::unbounded_wait(ledger, "icrc1_transfer").with_arg(arg).await;
+
+    // ── callback: никаких trap ниже этой строки ──
+    let outcome: Result<Nat, (String, bool)> = match response {
+        // Вызов отклонён — леджер его не выполнил: безопасно вернуть.
+        Err(e) => Err((format!("Леджер недоступен: {e:?}"), true)),
+        Ok(r) => match r.candid::<Result<Nat, TransferError>>() {
+            Ok(Ok(block)) => Ok(block),
+            Ok(Err(e)) => Err((format!("Леджер отклонил выпуск: {e:?}"), true)),
+            Err(e) => Err((format!("Исход выпуска неизвестен, требуется сверка: {e:?}"), false)),
+        },
+    };
+    let mut user = get_user(caller).unwrap_or_else(|| unreachable_user(now));
+    match outcome {
+        Ok(block_index) => {
+            user.claimed_e8s = user.claimed_e8s.saturating_add(amount);
+            user.claims = user.claims.saturating_add(1);
+            put_user(caller, user);
+            update_totals(|t| {
+                t.in_flight_e8s = t.in_flight_e8s.saturating_sub(amount);
+                t.minted_e8s = t.minted_e8s.saturating_add(amount);
+            });
+            Ok(ClaimOk { amount_e8s: amount, block_index })
+        }
+        Err((msg, compensate)) => {
+            if compensate {
+                user.pending_e8s = user.pending_e8s.saturating_add(amount);
+                put_user(caller, user);
+                update_totals(|t| t.in_flight_e8s = t.in_flight_e8s.saturating_sub(amount));
+            } else {
+                update_totals(|t| {
+                    t.in_flight_e8s = t.in_flight_e8s.saturating_sub(amount);
+                    t.unresolved_e8s = t.unresolved_e8s.saturating_add(amount);
+                });
+            }
+            Err(msg)
+        }
+    }
+}
+
+/// Пользователь не может исчезнуть (удаления нет), но callback не должен паниковать.
+fn unreachable_user(now: u64) -> User {
+    User {
+        registered_at: now,
+        verified_at: None,
+        provider: None,
+        settled_until: now,
+        pending_e8s: 0,
+        claimed_e8s: 0,
+        claims: 0,
+    }
+}
+
+// ───────────────────────────── Верификация ─────────────────────────────
+
+fn verify_internal(p: Principal, provider: &str, nullifier: &str, now: u64) -> Result<(), String> {
+    if nullifier.is_empty() || nullifier.len() > 128 {
+        return Err("Некорректный nullifier".into());
+    }
+    let mut user = get_user(p).ok_or("Пользователь не зарегистрирован")?;
+    if user.verified_at.is_some() {
+        return Err("Уже верифицирован".into());
+    }
+    let key = format!("{provider}:{nullifier}");
+    if NULLIFIERS.with(|n| n.borrow().contains_key(&key)) {
+        return Err("Этот человек уже верифицирован на другом аккаунте".into());
+    }
+    let cap = params().preverify_cap_secs * NS_PER_SEC;
+    // Учесть накопленное до верификации (не дольше лимита), остаток окна сгорает.
+    let treasury = settle(&mut user, now, cap);
+    user.settled_until = now;
+    user.verified_at = Some(now);
+    user.provider = Some(provider.to_string());
+    put_user(p, user);
+    NULLIFIERS.with(|n| n.borrow_mut().insert(key, StoredPrincipal(p)));
+    update_totals(|t| {
+        t.verified += 1;
+        t.treasury_e8s = t.treasury_e8s.saturating_add(treasury);
+    });
+    Ok(())
+}
+
+/// Прототип: администратор отмечает пользователя как верифицированного.
+/// `nullifier` — уникальный идентификатор человека у провайдера (для World ID —
+/// nullifier hash из доказательства). Повторно использовать его нельзя.
+#[update(guard = "require_admin")]
+fn admin_verify(p: Principal, nullifier: String) -> Result<(), String> {
+    verify_internal(p, "mock", &nullifier, time())
+}
+
+/// Точка подключения World ID. В прототипе отключена: проверка zk-доказательства
+/// в канистре — отдельный этап (раздел 5.3 ж документа архитектуры).
+#[update(guard = "require_authenticated")]
+fn verify_world_id(_proof: String) -> Result<(), String> {
+    Err("Верификация World ID появится на следующем этапе".into())
+}
+
+#[update(guard = "require_admin")]
+fn admin_revoke_verification(p: Principal) -> Result<(), String> {
+    let now = time();
+    let mut user = get_user(p).ok_or("Пользователь не зарегистрирован")?;
+    if user.verified_at.is_none() {
+        return Err("Не верифицирован".into());
+    }
+    let cap = params().preverify_cap_secs * NS_PER_SEC;
+    let treasury = settle(&mut user, now, cap);
+    user.verified_at = None;
+    user.settled_until = now;
+    put_user(p, user);
+    update_totals(|t| {
+        t.verified = t.verified.saturating_sub(1);
+        t.treasury_e8s = t.treasury_e8s.saturating_add(treasury);
+    });
+    // Nullifier остаётся сожжённым.
+    Ok(())
+}
+
+// ───────────────────────────── Оракул корзины ─────────────────────────────
+
+fn day_of(now: u64) -> u64 {
+    now / NS_PER_DAY
+}
+
+fn countries() -> Vec<Country> {
+    COUNTRIES.with(|c| c.borrow().iter().map(|e| e.value().clone()).collect())
+}
+
+fn median_now() -> Option<u64> {
+    let vals: Vec<u64> = countries()
+        .iter()
+        .filter_map(|c| basket_usd_micro(c.basket_local_milli, c.local_per_usd_micro))
+        .collect();
+    median(&vals)
+}
+
+/// Записать медиану корзин за сегодня в историю.
+fn snapshot_oracle(now: u64) {
+    if let Some(m) = median_now() {
+        ORACLE_HISTORY.with(|h| h.borrow_mut().insert(day_of(now), m));
+    }
+}
+
+fn history_vec() -> Vec<(u64, u64)> {
+    ORACLE_HISTORY.with(|h| h.borrow().iter().map(|e| (*e.key(), e.value())).collect())
+}
+
+/// (SMA, учтено дней, целевая цена T)
+fn index_now(now: u64) -> (Option<u64>, u32, Option<u64>) {
+    let p = params();
+    let mut history = history_vec();
+    // Сегодняшнее значение — по текущим данным, даже если снимок ещё не сделан.
+    if let Some(m) = median_now() {
+        let today = day_of(now);
+        if let Some(last) = history.last_mut().filter(|(d, _)| *d == today) {
+            last.1 = m;
+        } else {
+            history.push((today, m));
+        }
+    }
+    match sma_forward_filled(&history, day_of(now), p.sma_days) {
+        Some((sma, days)) => (Some(sma), days, Some(target_price_per_time(sma))),
+        None => (None, 0, None),
+    }
+}
+
+fn validate_country(c: &CountryInput) -> Result<(), String> {
+    let upper = |s: &str, n: std::ops::RangeInclusive<usize>| {
+        n.contains(&s.len()) && s.chars().all(|ch| ch.is_ascii_uppercase())
+    };
+    if !upper(&c.code, 2..=3) {
+        return Err("Код страны: 2–3 заглавные латинские буквы".into());
+    }
+    if !upper(&c.currency, 3..=3) {
+        return Err("Код валюты: 3 заглавные латинские буквы".into());
+    }
+    if c.name.trim().is_empty() || c.name.chars().count() > 64 {
+        return Err("Название страны: 1–64 символа".into());
+    }
+    if c.period.len() > 16 {
+        return Err("Период: не длиннее 16 символов".into());
+    }
+    if c.source_url.len() > 512 || !(c.source_url.is_empty() || c.source_url.starts_with("https://")) {
+        return Err("Ссылка на источник должна начинаться с https://".into());
+    }
+    if !(c.source_sha256.is_empty()
+        || (c.source_sha256.len() == 64 && c.source_sha256.chars().all(|ch| ch.is_ascii_hexdigit())))
+    {
+        return Err("SHA-256 источника: 64 hex-символа".into());
+    }
+    if c.basket_local_milli == 0 || c.local_per_usd_micro == 0 {
+        return Err("Корзина и курс должны быть больше нуля".into());
+    }
+    basket_usd_micro(c.basket_local_milli, c.local_per_usd_micro).ok_or("Переполнение при пересчёте")?;
+    Ok(())
+}
+
+/// Внести или обновить корзину страны (этап 1: ручной ввод с указанием источника).
+/// Скачок больше `max_basket_jump_ppm` отклоняется без `force` — защита от опечаток.
+#[update(guard = "require_admin")]
+fn oracle_upsert_country(input: CountryInput, force: bool) -> Result<CountryView, String> {
+    validate_country(&input)?;
+    let now = time();
+    let p = params();
+    let new_usd = basket_usd_micro(input.basket_local_milli, input.local_per_usd_micro).unwrap_or(0);
+    let existing = COUNTRIES.with(|c| c.borrow().get(&input.code));
+    match &existing {
+        Some(old) if !force => {
+            let old_usd = basket_usd_micro(old.basket_local_milli, old.local_per_usd_micro).unwrap_or(0);
+            if old_usd > 0 {
+                let jump = (new_usd as i128 - old_usd as i128).unsigned_abs() * PPM as u128 / old_usd as u128;
+                if jump > p.max_basket_jump_ppm as u128 {
+                    return Err(format!(
+                        "Изменение корзины {:.1}% превышает допустимые {:.1}%. Проверьте данные или используйте force",
+                        jump as f64 / 10_000.0,
+                        p.max_basket_jump_ppm as f64 / 10_000.0
+                    ));
+                }
+            }
+        }
+        None if COUNTRIES.with(|c| c.borrow().len()) >= MAX_COUNTRIES => {
+            return Err("Достигнут лимит стран".into());
+        }
+        _ => {}
+    }
+    let country = Country {
+        code: input.code.clone(),
+        name: input.name.trim().to_string(),
+        currency: input.currency,
+        basket_local_milli: input.basket_local_milli,
+        local_per_usd_micro: input.local_per_usd_micro,
+        period: input.period,
+        source_url: input.source_url,
+        source_sha256: input.source_sha256.to_lowercase(),
+        updated_at: now,
+        updated_by: msg_caller(),
+    };
+    COUNTRIES.with(|c| c.borrow_mut().insert(input.code, country.clone()));
+    snapshot_oracle(now);
+    Ok(CountryView { country, basket_usd_micro: new_usd })
+}
+
+#[update(guard = "require_admin")]
+fn oracle_remove_country(code: String) -> Result<(), String> {
+    COUNTRIES
+        .with(|c| c.borrow_mut().remove(&code))
+        .map(|_| snapshot_oracle(time()))
+        .ok_or_else(|| "Страна не найдена".to_string())
+}
+
+#[query]
+fn get_oracle() -> OracleView {
+    let now = time();
+    let (sma, days, target) = index_now(now);
+    let list = countries();
+    let newest = list.iter().map(|c| c.updated_at).max();
+    let from_day = day_of(now).saturating_sub(HISTORY_RESPONSE_DAYS);
+    OracleView {
+        countries: list
+            .into_iter()
+            .map(|c| {
+                let usd = basket_usd_micro(c.basket_local_milli, c.local_per_usd_micro).unwrap_or(0);
+                CountryView { country: c, basket_usd_micro: usd }
+            })
+            .collect(),
+        median_now_usd_micro: median_now(),
+        sma_usd_micro: sma,
+        sma_days_counted: days,
+        target_price_usd_micro: target,
+        history: history_vec().into_iter().filter(|(d, _)| *d >= from_day).collect(),
+        newest_update_at: newest,
+    }
+}
+
+// ───────────────────────────── Регулятор ─────────────────────────────
+
+fn regulator_tick(now: u64, force: bool) -> Result<TickReport, String> {
+    let p = params();
+    let state = REGULATOR.with(|r| r.borrow().get().clone());
+    if !force && state.last_tick_at != 0 && now < state.last_tick_at + p.tick_interval_secs * NS_PER_SEC {
+        return Err("Шаг регулятора ещё не наступил".into());
+    }
+    snapshot_oracle(now);
+    let k_before = current_segment().k_ppm;
+    let (_, _, target) = index_now(now);
+    let list = countries();
+    let oldest_update = list.iter().map(|c| c.updated_at).min();
+    let market = MARKET.with(|m| m.borrow().get().clone());
+
+    let status = if (list.len() as u32) < p.min_countries {
+        RegulatorStatus::SafeMode(format!("В корзине {} стран(ы), нужно не меньше {}", list.len(), p.min_countries))
+    } else if oldest_update.is_some_and(|t| now.saturating_sub(t) > p.oracle_max_age_secs * NS_PER_SEC) {
+        RegulatorStatus::SafeMode("Данные корзины устарели".into())
+    } else if target.is_none() {
+        RegulatorStatus::SafeMode("Нет индекса корзины".into())
+    } else if market.price_usd_micro == 0 {
+        RegulatorStatus::SafeMode("Нет рыночной цены".into())
+    } else if now.saturating_sub(market.updated_at) > p.price_max_age_secs * NS_PER_SEC {
+        RegulatorStatus::SafeMode("Рыночная цена устарела".into())
+    } else {
+        RegulatorStatus::Active
+    };
+
+    let k_after = if status == RegulatorStatus::Active {
+        let k = next_k(
+            k_before,
+            market.price_usd_micro,
+            target.unwrap_or(0),
+            RegulatorMath {
+                alpha_ppm: p.alpha_ppm,
+                k_min_ppm: p.k_min_ppm,
+                k_max_ppm: p.k_max_ppm,
+                max_step_ppm: p.max_step_ppm,
+            },
+        );
+        if k != k_before {
+            push_segment(now, k);
+        }
+        k
+    } else {
+        k_before
+    };
+
+    REGULATOR.with(|r| {
+        r.borrow_mut().set(RegulatorState {
+            last_tick_at: now,
+            status: status.clone(),
+            last_target_usd_micro: target.unwrap_or(0),
+            last_price_usd_micro: market.price_usd_micro,
+        })
+    });
+    Ok(TickReport {
+        status,
+        k_before_ppm: k_before,
+        k_after_ppm: k_after,
+        target_usd_micro: target,
+        price_usd_micro: (market.price_usd_micro > 0).then_some(market.price_usd_micro),
+    })
+}
+
+/// Внеочередной шаг регулятора (администратор). Ограничение шага k действует всегда.
+#[update(guard = "require_admin")]
+fn admin_regulator_tick() -> Result<TickReport, String> {
+    regulator_tick(time(), true)
+}
+
+/// Прототип: рыночная цена вводится вручную (пула на DEX ещё нет).
+#[update(guard = "require_admin")]
+fn admin_set_market_price(price_usd_micro: u64) -> Result<(), String> {
+    if price_usd_micro == 0 || price_usd_micro > 1_000_000_000_000 {
+        return Err("Некорректная цена".into());
+    }
+    MARKET.with(|m| {
+        m.borrow_mut().set(MarketPrice { price_usd_micro, updated_at: time(), source: "manual".into() })
+    });
+    Ok(())
+}
+
+#[query]
+fn get_k_history(limit: u32) -> Vec<KPoint> {
+    let limit = limit.clamp(1, 500) as usize;
+    SEGMENTS.with(|s| {
+        let s = s.borrow();
+        let mut v: Vec<KPoint> =
+            s.iter().rev().take(limit).map(|e| KPoint { start_ns: *e.key(), k_ppm: e.value().k_ppm }).collect();
+        v.reverse();
+        v
+    })
+}
+
+// ───────────────────────────── Статистика и админ ─────────────────────────────
+
+#[query]
+fn get_stats() -> StatsView {
+    let t = totals();
+    StatsView {
+        users: t.users,
+        verified: t.verified,
+        minted_e8s: t.minted_e8s,
+        treasury_e8s: t.treasury_e8s,
+        in_flight_e8s: t.in_flight_e8s,
+        unresolved_e8s: t.unresolved_e8s,
+        k_ppm: current_segment().k_ppm,
+        market: MARKET.with(|m| m.borrow().get().clone()),
+        regulator: REGULATOR.with(|r| r.borrow().get().clone()),
+        params: params(),
+        ledger: ledger_id(),
+        server_time_ns: time(),
+    }
+}
+
+#[derive(candid::CandidType, serde::Deserialize)]
+pub struct Role {
+    pub is_owner: bool,
+    pub is_admin: bool,
+}
+
+#[query]
+fn my_role() -> Role {
+    let c = msg_caller();
+    Role { is_owner: is_owner(&c), is_admin: is_admin(&c) }
+}
+
+#[query(guard = "require_admin")]
+fn admin_list_users(offset: u64, limit: u64) -> Vec<UserRow> {
+    let limit = limit.clamp(1, 100) as usize;
+    USERS.with(|u| {
+        u.borrow()
+            .iter()
+            .skip(offset as usize)
+            .take(limit)
+            .map(|e| {
+                let v = e.value();
+                UserRow {
+                    principal: e.key().0,
+                    registered_at: v.registered_at,
+                    verified_at: v.verified_at,
+                    claimed_e8s: v.claimed_e8s,
+                }
+            })
+            .collect()
+    })
+}
+
+fn validate_params(p: &Params) -> Result<(), String> {
+    if p.k_min_ppm > p.k_max_ppm || p.k_max_ppm > PPM || p.k_min_ppm == 0 {
+        return Err("Нужно 0 < k_min ≤ k_max ≤ 1.0".into());
+    }
+    if p.max_step_ppm == 0 || p.max_step_ppm > 200_000 {
+        return Err("Шаг k: от 0 до 20%".into());
+    }
+    if p.alpha_ppm > 10 * PPM {
+        return Err("α не больше 10".into());
+    }
+    if !(1..=365).contains(&p.sma_days) {
+        return Err("Окно средней: 1–365 дней".into());
+    }
+    if p.tick_interval_secs < 60 {
+        return Err("Интервал регулятора не меньше 60 секунд".into());
+    }
+    if p.preverify_cap_secs == 0 || p.preverify_cap_secs > 365 * 86_400 {
+        return Err("Лимит до верификации: до 365 дней".into());
+    }
+    if p.min_countries == 0 || p.min_countries as u64 > MAX_COUNTRIES {
+        return Err("Минимум стран: 1–32".into());
+    }
+    Ok(())
+}
+
+#[update(guard = "require_owner")]
+fn owner_set_params(p: Params) -> Result<(), String> {
+    validate_params(&p)?;
+    update_config(|c| c.params = p);
+    Ok(())
+}
+
+#[update(guard = "require_owner")]
+fn owner_add_admin(p: Principal) -> Result<(), String> {
+    if p == Principal::anonymous() {
+        return Err("Анонимный principal не может быть администратором".into());
+    }
+    let mut err = None;
+    update_config(|c| {
+        if c.admins.contains(&p) {
+            err = Some("Уже администратор");
+        } else if c.admins.len() >= MAX_ADMINS {
+            err = Some("Слишком много администраторов");
+        } else {
+            c.admins.push(p);
+        }
+    });
+    err.map_or(Ok(()), |e| Err(e.into()))
+}
+
+#[update(guard = "require_owner")]
+fn owner_remove_admin(p: Principal) -> Result<(), String> {
+    let mut found = false;
+    update_config(|c| {
+        let before = c.admins.len();
+        c.admins.retain(|a| *a != p);
+        found = c.admins.len() != before;
+    });
+    if found { Ok(()) } else { Err("Не администратор".into()) }
+}
+
+#[query]
+fn list_admins() -> Vec<Principal> {
+    config().admins
+}
+
+ic_cdk::export_candid!();
