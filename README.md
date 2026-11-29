@@ -8,6 +8,19 @@
 Архитектура и экономическая модель — в документе проекта «Архитектура и экономическая
 модель» (claude.ai, проект «ВРЕМЯ ДЕНЬГИ»).
 
+## Тестовый стенд в основной сети
+
+**https://famis-mqaaa-aaaak-qzopa-cai.icp0.io**
+
+| Канистра | ID |
+|---|---|
+| frontend | `famis-mqaaa-aaaak-qzopa-cai` |
+| time_core | `ysgzl-caaaa-aaaad-qmqda-cai` |
+| ledger (TIME) | `ewubl-kaaaa-aaaaf-qheva-cai` |
+
+Канистры созданы и пополняются через NNS. Обновления выкладываются через коннектор ICP MCP
+(`icp project bundle` → `icp_deploy`, окружение `ic`, сопоставление в `.icp/data/mappings/ic.ids.json`).
+
 ## Состав (прототип v0)
 
 | Канистра | Что делает |
