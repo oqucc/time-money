@@ -30,3 +30,15 @@ canisters:
         build:
           - npm --prefix src/frontend ci
           - npm --prefix src/frontend run build
+
+environments:
+  # Основная сеть. Канистры созданы владельцем через NNS; владелец ядра — principal
+  # основателя на сайте famis-…-cai (Internet Identity). Аргументы Init используются
+  # только при первой установке; обновления идут с upgrade_args.
+  - name: ic
+    network: ic
+    init_args:
+      time_core: '(opt record { owner = opt principal "ofqoj-desxg-n43pt-flzeg-u2edu-ak4os-bicir-ioy3s-nroix-p2r6f-nae"; ledger = opt principal "ewubl-kaaaa-aaaaf-qheva-cai" })'
+      ledger: '(variant { Init = record { token_symbol = "TIME"; token_name = "Time"; minting_account = record { owner = principal "ysgzl-caaaa-aaaad-qmqda-cai" }; transfer_fee = 10_000 : nat; decimals = opt (8 : nat8); metadata = vec {}; initial_balances = vec {}; archive_options = record { num_blocks_to_archive = 10_000 : nat64; trigger_threshold = 20_000 : nat64; controller_id = principal "fvyu5-ptxll-4ws64-rl2la-sy4cl-5lntr-5smvi-lld4l-vt6uo-b2pfb-aae" }; feature_flags = opt record { icrc2 = true } } })'
+    upgrade_args:
+      time_core: "(null)"
