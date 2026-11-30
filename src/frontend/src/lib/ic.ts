@@ -3,6 +3,7 @@ import type { Identity } from "@icp-sdk/core/agent";
 import { safeGetCanisterEnv } from "@icp-sdk/core/agent/canister-env";
 import { createActor as createCore, type Time_core } from "../bindings/time_core";
 import { createActor as createLedger, type Icrc1_ledger } from "../bindings/icrc1_ledger";
+import { createActor as createGame, type Game_pineapple } from "../bindings/game_pineapple";
 
 // Cookie `ic_env` ставит канистра фронтенда (или dev-сервер Vite): ID канистр и
 // корневой ключ сети. Корневой ключ НИКОГДА не запрашивается у сети в рантайме.
@@ -11,6 +12,7 @@ const rootKey = env?.IC_ROOT_KEY;
 
 export const coreCanisterId: string | undefined = env?.["PUBLIC_CANISTER_ID:time_core"];
 export const ledgerCanisterId: string | undefined = env?.["PUBLIC_CANISTER_ID:ledger"];
+export const gameCanisterId: string | undefined = env?.["PUBLIC_CANISTER_ID:game_pineapple"];
 
 // Internet Identity в основной сети (id.ai). Работает и с локальной сетью icp-cli.
 export const authClient = new AuthClient();
@@ -23,6 +25,11 @@ export function coreActor(identity?: Identity): Time_core {
 export function ledgerActor(identity?: Identity): Icrc1_ledger | null {
   if (!ledgerCanisterId) return null;
   return createLedger(ledgerCanisterId, { agentOptions: { identity, rootKey } });
+}
+
+export function gameActor(identity?: Identity): Game_pineapple | null {
+  if (!gameCanisterId) return null;
+  return createGame(gameCanisterId, { agentOptions: { identity, rootKey } });
 }
 
 /**

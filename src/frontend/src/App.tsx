@@ -6,9 +6,12 @@ import { shortPrincipal } from "./lib/format";
 import { Landing } from "./views/Landing";
 import { Dashboard } from "./views/Dashboard";
 import { Admin } from "./views/Admin";
+import { Games } from "./views/Games";
+import { Bank } from "./views/Bank";
 
-type Route = "home" | "admin";
-const readRoute = (): Route => (location.hash === "#/admin" ? "admin" : "home");
+type Route = "home" | "admin" | "games" | "bank";
+const ROUTES: Record<string, Route> = { "#/admin": "admin", "#/games": "games", "#/bank": "bank" };
+const readRoute = (): Route => ROUTES[location.hash] ?? "home";
 
 export function App() {
   const { t, lang, setLang } = useI18n();
@@ -54,10 +57,23 @@ export function App() {
           <span>{t("brand")}</span>
         </a>
         <nav className="topnav">
-          {session.status === "signed-in" && data?.role.is_admin && (
-            <a href={route === "admin" ? "#/" : "#/admin"} className="navlink" aria-current={route === "admin" ? "page" : undefined}>
-              {route === "admin" ? t("home") : t("admin")}
-            </a>
+          {session.status === "signed-in" && (
+            <>
+              <a href="#/" className="navlink" aria-current={route === "home" ? "page" : undefined}>
+                {t("home")}
+              </a>
+              <a href="#/games" className="navlink" aria-current={route === "games" ? "page" : undefined}>
+                {lang === "ru" ? "Игры" : "Games"}
+              </a>
+              <a href="#/bank" className="navlink" aria-current={route === "bank" ? "page" : undefined}>
+                {lang === "ru" ? "Банк времени" : "Time bank"}
+              </a>
+              {data?.role.is_admin && (
+                <a href="#/admin" className="navlink" aria-current={route === "admin" ? "page" : undefined}>
+                  {t("admin")}
+                </a>
+              )}
+            </>
           )}
           <button className="btn btn-quiet lang" onClick={() => setLang(lang === "ru" ? "en" : "ru")} aria-label={t("langSwitchLabel")}>
             {t("langSwitch")}
@@ -103,6 +119,10 @@ export function App() {
         </main>
       ) : route === "admin" ? (
         <Admin identity={session.identity} data={data} refresh={refresh} />
+      ) : route === "games" ? (
+        <Games identity={session.identity} data={data} refresh={refresh} />
+      ) : route === "bank" ? (
+        <Bank identity={session.identity} data={data} refresh={refresh} />
       ) : (
         <Dashboard identity={session.identity} data={data} refresh={refresh} />
       )}

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "bindings": "icp-bindgen --force --did-file ../time_core/time_core.did --out-dir ./src/bindings && icp-bindgen --force --did-file ../candid/icrc1_ledger.did --out-dir ./src/bindings",
+    "bindings": "icp-bindgen --force --did-file ../time_core/time_core.did --out-dir ./src/bindings && icp-bindgen --force --did-file ../candid/icrc1_ledger.did --out-dir ./src/bindings && icp-bindgen --force --did-file ../game_pineapple/game_pineapple.did --out-dir ./src/bindings",
     "dev": "vite",
     "build": "npm run bindings && tsc --noEmit && vite build",
     "preview": "vite preview"

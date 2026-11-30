@@ -95,3 +95,8 @@ export function parseScaled(input: string, scaleDigits: number): bigint | null {
   if (f.length > scaleDigits) return null;
   return BigInt(i) * 10n ** BigInt(scaleDigits) + BigInt(f.padEnd(scaleDigits, "0") || "0");
 }
+
+/** Сумма TIME без лишних нулей: 0,01 · 0,0001 · 2 · 1 234,5. */
+export function tokens(e8s: bigint, lang: Lang): string {
+  return new Intl.NumberFormat(locale(lang), { maximumFractionDigits: 8 }).format(Number(e8s) / 1e8);
+}

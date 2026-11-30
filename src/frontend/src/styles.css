@@ -1317,3 +1317,640 @@ code {
     transition: none !important;
   }
 }
+
+/* ───────────── Навигация: текущий раздел ───────────── */
+
+.navlink[aria-current="page"] {
+  background: rgba(212, 166, 74, 0.14);
+  color: var(--brass-hi);
+}
+
+.sub-title {
+  margin: 26px 0 12px;
+  font: 600 17px/1.3 var(--body);
+}
+
+.small {
+  font-size: 14px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.danger {
+  color: var(--danger);
+}
+
+/* ───────────── Игральные карты ─────────────
+ * Пергамент и четыре цвета мастей: пики — чернила, червы — киноварь,
+ * бубны — кобальт, трефы — малахит. Ранг набран Unbounded — это и есть «лицо» карты.
+ */
+
+.pcard {
+  --w: 52px;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  grid-template-rows: 1fr auto;
+  width: var(--w);
+  aspect-ratio: 5 / 7;
+  padding: 4px 0 5px;
+  border-radius: 7px;
+  background: #f6efe0;
+  border: 1px solid #d9ccb0;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+  color: #1d1a14;
+  font: inherit;
+  flex: none;
+  line-height: 1;
+  user-select: none;
+}
+
+.pcard-sm {
+  --w: 34px;
+  border-radius: 5px;
+  padding: 2px 0 3px;
+}
+
+.pcard-rank {
+  font: 700 calc(var(--w) * 0.42) / 1 var(--display);
+  letter-spacing: -0.04em;
+}
+
+.pcard-suit {
+  font-size: calc(var(--w) * 0.36);
+}
+
+.pcard-heart {
+  color: #b3261e;
+}
+.pcard-diamond {
+  color: #1f5ea8;
+}
+.pcard-club {
+  color: #23744a;
+}
+
+button.pcard {
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+button.pcard:hover {
+  transform: translateY(-3px);
+}
+
+.pcard.is-selected {
+  outline: 3px solid var(--brass);
+  outline-offset: 2px;
+  transform: translateY(-6px);
+}
+
+.pcard.is-draft {
+  box-shadow: 0 0 0 2px var(--brass-hi), 0 1px 0 rgba(0, 0, 0, 0.35);
+}
+
+.pcard-slot {
+  background: transparent;
+  border: 1.5px dashed var(--line);
+  box-shadow: none;
+}
+
+.pcard-slot.is-target {
+  border-color: var(--brass);
+  background: rgba(212, 166, 74, 0.07);
+}
+
+.pcard-back {
+  background:
+    repeating-linear-gradient(45deg, rgba(212, 166, 74, 0.35) 0 3px, transparent 3px 7px),
+    var(--patina);
+  border-color: var(--line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.pcard,
+  button.pcard:hover,
+  .pcard.is-selected {
+    transition: none;
+    transform: none;
+  }
+}
+
+/* ───────────── Стол «Ананас» ───────────── */
+
+.games,
+.bank {
+  width: var(--page);
+  margin: 0 auto;
+  padding: 8px 0 60px;
+}
+
+.ofc {
+  max-width: 760px;
+  margin: 0 auto;
+  display: grid;
+  gap: 18px;
+}
+
+.ofc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ofc-title {
+  margin: 0;
+  font: 600 clamp(26px, 4vw, 34px) / 1.1 var(--display);
+}
+
+.ofc-head p {
+  margin: 6px 0 0;
+}
+
+.ofc-seat {
+  display: grid;
+  gap: 10px;
+  padding: 16px 18px;
+  border-radius: 22px;
+  background: var(--surface);
+}
+
+.ofc-seat-opp {
+  background: rgba(19, 66, 64, 0.55);
+}
+
+.ofc-seat-me.is-turn {
+  box-shadow: inset 0 0 0 2px rgba(212, 166, 74, 0.55);
+}
+
+.ofc-seat-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ofc-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.ofc-stack {
+  font: 500 15px/1 var(--display);
+  color: var(--text-2);
+}
+
+.dealer {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--bg-deep);
+  font: 700 11px/1 var(--display);
+}
+
+.badge-fl {
+  background: rgba(212, 166, 74, 0.2);
+  color: var(--brass-hi);
+}
+
+.badge-foul {
+  background: rgba(238, 143, 120, 0.18);
+  color: var(--danger);
+}
+
+.ofc-row {
+  display: grid;
+  grid-template-columns: 112px 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+.ofc-row-label {
+  display: grid;
+  gap: 2px;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.ofc-row-label small {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.royalty {
+  color: var(--brass-hi) !important;
+  font-weight: 600;
+}
+
+.ofc-row-cards {
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+  padding: 4px;
+  margin: -4px;
+  border-radius: 10px;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+button.ofc-row-cards {
+  cursor: pointer;
+}
+
+button.ofc-row-cards:hover {
+  background: rgba(212, 166, 74, 0.07);
+}
+
+.ofc-hidden {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ofc-hidden .muted {
+  margin-left: 8px;
+  font-size: 14px;
+}
+
+.ofc-status {
+  margin: 0;
+  text-align: center;
+  font: 500 16px/1.3 var(--body);
+  color: var(--brass-hi);
+}
+
+.ofc-foul {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(238, 143, 120, 0.12);
+  color: var(--danger);
+  font-size: 15px;
+}
+
+.ofc-hand {
+  display: grid;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.ofc-hand-cards {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 74px;
+  align-items: center;
+}
+
+.ofc-discard {
+  display: grid;
+  grid-template-columns: 112px auto;
+  align-items: center;
+  gap: 12px;
+  justify-content: start;
+}
+
+.ofc-discard-slot {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.ofc-discard-slot:disabled {
+  cursor: default;
+}
+
+.ofc-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ofc-hint {
+  flex: 1 1 220px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.ofc-mydiscards {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.turn-timer {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  width: 120px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--bg-deep);
+  overflow: hidden;
+}
+
+.turn-timer-bar {
+  position: absolute;
+  inset: 0;
+  background: var(--brass);
+  transform-origin: left;
+  transition: transform 0.25s linear;
+}
+
+.turn-timer.is-low .turn-timer-bar {
+  background: var(--danger);
+}
+
+.turn-timer-num {
+  position: relative;
+  width: 100%;
+  text-align: center;
+  font: 600 12px/1 var(--display);
+  color: var(--brass-ink);
+}
+
+/* Итог раздачи */
+
+.ofc-result {
+  padding: 18px;
+  border-radius: 22px;
+  border: 1px solid var(--line);
+}
+
+.ofc-result-head {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.ofc-result-head .section-title {
+  margin: 0;
+}
+
+.ofc-points {
+  font: 600 17px/1.2 var(--display);
+}
+
+.ofc-points.is-win {
+  color: var(--ok);
+}
+
+.ofc-points.is-loss {
+  color: var(--danger);
+}
+
+.ofc-result-boards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 18px;
+  margin-top: 14px;
+}
+
+.ofc-result-board .ofc-who {
+  margin: 0 0 8px;
+}
+
+.ofc-result-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+
+.ofc-result-cards {
+  display: flex;
+  gap: 3px;
+  min-width: 190px;
+}
+
+.ofc-verify {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 14px 0 0;
+  font-size: 14px;
+}
+
+/* ───────────── Лобби ───────────── */
+
+.games-gate {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(212, 166, 74, 0.1);
+  border-left: 3px solid var(--brass);
+}
+
+.games-grid,
+.bank-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--gap);
+  align-items: start;
+}
+
+.wallet-big {
+  margin: 0 0 4px;
+  font: 600 clamp(28px, 4vw, 38px) / 1.1 var(--display);
+}
+
+.wallet-big small {
+  font-size: 0.45em;
+  color: var(--text-2);
+}
+
+.inline-form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+.inline-form .btn {
+  margin-top: 27px;
+}
+
+.stakes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.stake {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--bg-deep);
+}
+
+.stake-point {
+  font: 600 22px/1.1 var(--display);
+}
+
+.stake-point small {
+  font: 400 14px/1 var(--body);
+  color: var(--text-2);
+}
+
+.stake-waiting {
+  color: var(--brass-hi);
+  font-weight: 500;
+}
+
+.stake-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.waiting {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 20px;
+  margin-bottom: var(--gap);
+  border-radius: 22px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px rgba(212, 166, 74, 0.4);
+}
+
+.waiting-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.invite-code {
+  display: grid;
+  gap: 4px;
+  padding: 10px 18px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--bg-deep);
+  color: var(--brass-hi);
+  font: 700 32px/1 var(--display);
+  letter-spacing: 0.12em;
+  cursor: pointer;
+}
+
+.invite-code small {
+  font: 400 13px/1 var(--body);
+  letter-spacing: 0;
+  color: var(--text-2);
+}
+
+.rules {
+  margin: var(--gap) 0;
+  padding: 16px 20px;
+  border-radius: 18px;
+  background: var(--surface);
+}
+
+.rules summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.rules p {
+  max-width: 72ch;
+  color: var(--text-2);
+}
+
+/* ───────────── Банк времени ───────────── */
+
+.fee-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 80px;
+  margin-top: 18px;
+}
+
+.fee-bar {
+  flex: 1 1 0;
+  max-width: 18px;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+
+.fee-bar span {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: var(--brass);
+}
+
+.pay-form {
+  display: grid;
+  gap: 12px;
+  max-width: 480px;
+  margin-top: 12px;
+}
+
+.pay-form .btn {
+  justify-self: start;
+}
+
+@media (max-width: 560px) {
+  .pcard {
+    --w: 44px;
+  }
+  .pcard-sm {
+    --w: 28px;
+  }
+  .ofc-row,
+  .ofc-discard {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .ofc-row-label {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+  }
+  .ofc-row-cards {
+    gap: 4px;
+  }
+  .ofc-seat {
+    padding: 14px 12px;
+  }
+  .inline-form {
+    grid-template-columns: 1fr;
+  }
+  .inline-form .btn {
+    margin-top: 0;
+  }
+}

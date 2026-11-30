@@ -23,7 +23,7 @@ if [[ "$IDENT" == "anonymous" ]]; then
     exit 1
   fi
   IDENT="time-money-local"
-  if ! icp identity list 2>/dev/null | grep -qw "$IDENT"; then
+  if ! icp identity list 2>&1 | grep -qw "$IDENT"; then
     echo "→ Создаю локальную identity $IDENT (только для локальной сети)"
     icp identity new "$IDENT" --storage plaintext >/dev/null
   fi
