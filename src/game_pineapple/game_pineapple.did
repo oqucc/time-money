@@ -101,10 +101,14 @@ type SeatView = record {
 type Settings = record {
   // Запас времени на раздачу, сек.
   time_bank_secs : nat64;
+  // Пересылать не чаще, чем раз в столько секунд (меньше переводов — меньше комиссий).
+  forward_interval_secs : nat64;
   // Ниже этого стека (в очках) — автодокупка до бай-ина или выход из-за стола.
   min_stack_points : nat64;
   // Время на обычный ход и на раскладку фэнтезиленда, сек.
   move_secs : nat64;
+  // Хранить завершённые раздачи (с семенами для проверки) столько дней.
+  history_days : nat64;
   fantasy_move_secs : nat64;
   // Плата за раздачу с каждого игрока, e8s (только на работу канистры).
   fee_per_player_e8s : nat64;
@@ -144,10 +148,14 @@ type TableView = record {
 type Totals = record {
   next_table_id : nat64;
   fees_collected_e8s : nat64;
+  // Когда последний раз пересылали плату в банк (нс).
+  last_forward_at : nat64;
   hands : nat64;
   forwards : nat64;
   withdrawals_e8s : nat64;
   next_hand_id : nat64;
+  // Удалено старых раздач из истории.
+  hands_pruned : nat64;
   // Выводы с неизвестным исходом — требуют сверки.
   unresolved_e8s : nat64;
   // Накоплено и ещё не переслано в «Операционные расходы».

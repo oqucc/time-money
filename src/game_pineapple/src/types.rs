@@ -55,12 +55,25 @@ pub struct Settings {
     pub max_missed: u32,
     /// Пересылать плату в «Операционные расходы», когда накопилось не меньше, e8s.
     pub forward_min_e8s: u64,
+    /// Пересылать не чаще, чем раз в столько секунд (меньше переводов — меньше комиссий).
+    #[serde(default = "default_forward_interval")]
+    pub forward_interval_secs: u64,
+    /// Хранить завершённые раздачи (с семенами для проверки) столько дней.
+    #[serde(default = "default_history_days")]
+    pub history_days: u64,
     /// Комиссия леджера TIME за перевод, e8s.
     pub ledger_fee_e8s: u64,
     /// Играть могут только подтверждённые люди.
     pub require_verified: bool,
     /// Приём новых игр остановлен (текущие доигрываются).
     pub paused: bool,
+}
+
+fn default_forward_interval() -> u64 {
+    86_400
+}
+fn default_history_days() -> u64 {
+    90
 }
 
 /// Верхний предел платы, зашитый в код: владелец не может поднять её выше.
@@ -79,6 +92,8 @@ impl Default for Settings {
             between_hands_secs: 6,
             max_missed: 3,
             forward_min_e8s: 10_000_000,
+            forward_interval_secs: default_forward_interval(),
+            history_days: default_history_days(),
             ledger_fee_e8s: 10_000,
             require_verified: true,
             paused: false,
@@ -218,6 +233,12 @@ pub struct Totals {
     pub unresolved_e8s: u64,
     pub next_table_id: u64,
     pub next_hand_id: u64,
+    /// Когда последний раз пересылали плату в банк (нс).
+    #[serde(default)]
+    pub last_forward_at: u64,
+    /// Удалено старых раздач из истории.
+    #[serde(default)]
+    pub hands_pruned: u64,
 }
 cbor_storable!(Totals);
 

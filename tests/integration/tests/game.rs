@@ -434,3 +434,53 @@ fn owner_settings_have_hard_fee_cap() {
     r.unwrap();
     assert_eq!(env.stats().settings.fee_per_player_e8s, 200_000);
 }
+
+#[test]
+fn fees_forwarded_daily_and_old_hands_pruned() {
+    let env = setup();
+    env.human(alice(), "h-a", 10);
+    env.human(bob(), "h-b", 10);
+    env.deposit(alice(), 5 * TIME).unwrap();
+    env.deposit(bob(), 5 * TIME).unwrap();
+    let mut s = env.stats().settings;
+    assert_eq!((s.forward_interval_secs, s.history_days), (86_400, 90));
+    s.forward_min_e8s = 100_000;
+    let r: Result<(), String> = env.call(env.game, owner(), "owner_set_settings", encode_one(s).unwrap());
+    r.unwrap();
+
+    let session = |env: &Env| {
+        env.join(alice()).unwrap();
+        env.join(bob()).unwrap();
+        env.play_hand(alice(), bob());
+        let r: Result<(), String> = env.call(env.game, alice(), "leave_table", encode_args(()).unwrap());
+        r.unwrap();
+        if env.table(alice()).is_some() {
+            env.play_hand(alice(), bob());
+        }
+        assert!(env.table(alice()).is_none());
+    };
+
+    // Первая пересылка — на ближайшем часовом обслуживании.
+    session(&env);
+    env.advance(2 * HOUR);
+    assert_eq!(env.stats().totals.forwards, 1);
+    // Следующая — не раньше чем через сутки, даже если плата накопилась.
+    session(&env);
+    env.advance(2 * HOUR);
+    let t = env.stats().totals;
+    assert_eq!(t.forwards, 1);
+    assert!(t.fees_pending_e8s > 0);
+    env.advance(23 * HOUR);
+    assert_eq!(env.stats().totals.forwards, 2);
+    env.assert_money_invariant();
+
+    // Раздачи старше 90 дней удаляются вместе с историей игроков.
+    let mine: Vec<HandRecord> = env.query(env.game, alice(), "get_my_hands", encode_args((0u64, 50u64)).unwrap());
+    assert!(!mine.is_empty());
+    env.advance(Duration::from_secs(91 * 86_400));
+    let first: Option<HandRecord> = env.query(env.game, alice(), "get_hand", encode_one(0u64).unwrap());
+    assert!(first.is_none(), "старая раздача удалена");
+    let mine: Vec<HandRecord> = env.query(env.game, alice(), "get_my_hands", encode_args((0u64, 50u64)).unwrap());
+    assert!(mine.is_empty());
+    assert_eq!(env.stats().totals.hands_pruned, env.stats().totals.hands);
+}

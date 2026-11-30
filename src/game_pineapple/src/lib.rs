@@ -314,11 +314,39 @@ fn rearm(t: &Table, now: u64) {
 
 fn start_timers() {
     ic_cdk_timers::set_timer_interval(MAINTENANCE_PERIOD, || async {
-        touch_day(time(), |_| {});
-        if totals().fees_pending_e8s >= settings().forward_min_e8s {
+        let now = time();
+        touch_day(now, |_| {});
+        prune_history(now);
+        let s = settings();
+        let t = totals();
+        let due = t.last_forward_at == 0 || now.saturating_sub(t.last_forward_at) >= s.forward_interval_secs * NS_PER_SEC;
+        if due && t.fees_pending_e8s >= s.forward_min_e8s {
             let _ = forward_fees().await;
         }
     });
+}
+
+/// Сколько старых раздач удалять за один проход (ограничение инструкций).
+const PRUNE_BATCH: usize = 500;
+
+/// Удалить раздачи старше `history_days`: хранение — главная постоянная статья
+/// расхода циклов. Раздачи идут по возрастанию номера и времени завершения.
+fn prune_history(now: u64) {
+    let keep_ns = settings().history_days.saturating_mul(NS_PER_DAY);
+    let cutoff = now.saturating_sub(keep_ns);
+    let old: Vec<HandRecord> = HANDS.with(|h| {
+        h.borrow().iter().take(PRUNE_BATCH).map(|e| e.value()).take_while(|r| r.finished_at < cutoff).collect()
+    });
+    if old.is_empty() {
+        return;
+    }
+    for r in &old {
+        HANDS.with(|h| h.borrow_mut().remove(&r.id));
+        for p in &r.players {
+            PLAYER_HANDS.with(|m| m.borrow_mut().remove(&format!("{}:{:020}", p.to_text(), r.id)));
+        }
+    }
+    update_totals(|t| t.hands_pruned += old.len() as u64);
 }
 
 /// Разбудить стол через `delay`: автоход по истечении времени, сдача, новая раздача.
@@ -973,6 +1001,7 @@ async fn forward_fees() -> Result<Forward, String> {
             };
             let mut n = 0;
             update_totals(|t| {
+                t.last_forward_at = time();
                 t.fees_forwarded_e8s += amount - fee;
                 t.forward_ledger_fees_e8s += fee;
                 n = t.forwards;
@@ -1013,6 +1042,9 @@ fn owner_set_settings(s: Settings) -> Result<(), String> {
     }
     if s.buyin_points < 20 || s.min_stack_points == 0 || s.min_stack_points > s.buyin_points {
         return Err("Бай-ин не меньше 20 очков; минимальный стек — от 1 до бай-ина".into());
+    }
+    if s.history_days < 7 || s.forward_interval_secs < 3_600 {
+        return Err("История — не меньше 7 дней; пересылка — не чаще раза в час".into());
     }
     if s.move_secs < 5 || s.fantasy_move_secs < s.move_secs || s.max_missed == 0 {
         return Err("Время хода не меньше 5 секунд; на фэнтезиленд — не меньше обычного".into());
