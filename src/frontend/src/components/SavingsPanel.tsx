@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Identity } from "@icp-sdk/core/agent";
 import { Principal } from "@icp-sdk/core/principal";
-import type { MeView, Params, SavingPreview } from "../bindings/time_core";
+import type { MeView, SavingPreview, SavingsTerm } from "../bindings/time_core";
 import { coreActor, coreCanisterId, ledgerActor, unwrap } from "../lib/ic";
 import { useToast } from "../lib/hooks";
 import { dateOnly, parseScaled, timeString, tokens } from "../lib/format";
@@ -33,7 +33,7 @@ function yearsLabel(y: number, lang: Lang) {
 export function SavingsPanel({
   identity,
   me,
-  params,
+  terms,
   kPpm,
   balance,
   lang,
@@ -41,7 +41,7 @@ export function SavingsPanel({
 }: {
   identity: Identity;
   me: MeView;
-  params: Params;
+  terms: SavingsTerm[];
   kPpm: bigint;
   balance: bigint | null;
   lang: Lang;
@@ -49,7 +49,6 @@ export function SavingsPanel({
 }) {
   const L = (ru: string, en: string) => (lang === "ru" ? ru : en);
   const toast = useToast();
-  const terms = params.savings_terms;
   const [years, setYears] = useState<number>(terms[0]?.years ?? 1);
   const [amount, setAmount] = useState("");
   const [preview, setPreview] = useState<SavingPreview | null>(null);

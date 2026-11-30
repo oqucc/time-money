@@ -114,7 +114,7 @@ export function Dashboard({ identity, data, refresh }: Props) {
       </section>
 
       <TransferPanel identity={identity} balance={data.balance} lang={lang} onDone={refresh} />
-      <SavingsPanel identity={identity} me={me} params={stats.params} kPpm={stats.k_ppm} balance={data.balance} lang={lang} onDone={refresh} />
+      <SavingsPanel identity={identity} me={me} terms={stats.savings_terms} kPpm={stats.k_ppm} balance={data.balance} lang={lang} onDone={refresh} />
       <DonationPanel identity={identity} me={me} lang={lang} onDone={refresh} />
 
       <section className="path-panel" aria-labelledby="steps-title">

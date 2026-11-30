@@ -276,7 +276,7 @@ fn migration_from_previous_version_lowers_ceiling_and_keeps_balances() {
     let s = env.stats();
     assert_eq!(s.params.k_max_ppm, 800_000);
     assert_eq!(s.k_ppm, 800_000);
-    assert_eq!(s.params.savings_terms.len(), 5);
+    assert_eq!(s.savings_terms.len(), 5);
     let after = env.me(alice());
     approx(after.accrued_e8s, before.accrued_e8s, TIME / 100);
     assert_eq!(after.rate_e8s_per_hour, 80_000_000);

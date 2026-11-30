@@ -311,7 +311,7 @@ function Admins({ identity, data }: { identity: Identity; data: AppData }) {
 }
 
 type ParamKind = "pct" | "days" | "int";
-type NumericParam = Exclude<keyof ParamsT, "savings_terms">;
+type NumericParam = keyof ParamsT;
 type ParamField = { key: NumericParam; kind: ParamKind; ru: string; en: string; hintRu?: string; hintEn?: string };
 
 const PARAM_FIELDS: ParamField[] = [

@@ -60,10 +60,6 @@ pub struct Params {
     pub preverify_cap_secs: u64,
     /// Лимит регистраций в час (защита от спама: вычисления оплачивает проект).
     pub registrations_per_hour: u32,
-    /// «Накопление»: срок в годах → какая доля банковской части генезиса (1 − k)
-    /// идёт бонусом к вложенному времени. Бонус = сумма · доля · (1 − k), за весь срок.
-    #[serde(default = "default_savings_terms")]
-    pub savings_terms: Vec<SavingsTerm>,
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -95,7 +91,6 @@ impl Default for Params {
             sma_days: 50,
             preverify_cap_secs: 30 * 86_400,
             registrations_per_hour: 1_000,
-            savings_terms: default_savings_terms(),
         }
     }
 }
@@ -113,6 +108,11 @@ pub struct Config {
     /// Exchange Rate Canister. `None` — mainnet `uf6dk-…`; в тестах подменяется.
     #[serde(default)]
     pub xrc: Option<Principal>,
+    /// «Накопление»: срок в годах → какая доля банковской части генезиса (1 − k)
+    /// идёт бонусом к вложенному времени. Бонус = сумма · доля · (1 − k), за весь срок.
+    /// Отдельно от `Params`, чтобы не ломать интерфейс `owner_set_params`.
+    #[serde(default = "default_savings_terms")]
+    pub savings_terms: Vec<SavingsTerm>,
 }
 cbor_storable!(Config);
 
@@ -469,6 +469,7 @@ pub struct StatsView {
     pub savings_opened: u64,
     pub donated_e8s: u64,
     pub donors: u64,
+    pub savings_terms: Vec<SavingsTerm>,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug)]

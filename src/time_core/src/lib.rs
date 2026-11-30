@@ -71,6 +71,7 @@ thread_local! {
             ledger: None,
             params: Params::default(),
             xrc: None,
+            savings_terms: default_savings_terms(),
         },
     ));
     static USERS: RefCell<StableBTreeMap<StoredPrincipal, User, Memory>> =
@@ -397,7 +398,7 @@ fn migrate() {
         // времени), «Накопление» с таблицей бонусов. Скорость выше потолка — сразу вниз.
         update_config(|c| {
             c.params.k_max_ppm = 800_000;
-            c.params.savings_terms = default_savings_terms();
+            c.savings_terms = default_savings_terms();
         });
         let k = current_segment().k_ppm;
         if k > 800_000 {
@@ -631,7 +632,8 @@ fn saving_rate(sv: &Saving) -> u64 {
 ///     на человека; (2) бонус резервируется из казны и не больше её.
 fn saving_quote(user: &User, amount: u64, years: u8, now: u64) -> Result<SavingPreview, String> {
     let p = params();
-    let term = p.savings_terms.iter().find(|t| t.years == years).ok_or("Такого срока нет")?;
+    let terms = config().savings_terms;
+    let term = terms.iter().find(|t| t.years == years).ok_or("Такого срока нет")?;
     if amount < MIN_SAVING_E8S {
         return Err("Сумма — не меньше 0,01 TIME".into());
     }
@@ -1356,6 +1358,7 @@ fn get_stats() -> StatsView {
         savings_opened: t.savings_opened,
         donated_e8s: t.donated_e8s,
         donors: t.donors,
+        savings_terms: config().savings_terms,
     }
 }
 
@@ -1417,13 +1420,24 @@ fn validate_params(p: &Params) -> Result<(), String> {
     if p.min_countries == 0 || p.min_countries as u64 > MAX_COUNTRIES {
         return Err("Минимум стран: 1–32".into());
     }
-    let t = &p.savings_terms;
+    Ok(())
+}
+
+fn validate_savings_terms(t: &[SavingsTerm]) -> Result<(), String> {
     if t.is_empty() || t.len() > 8 || t.windows(2).any(|w| w[0].years >= w[1].years) {
         return Err("Сроки «Накопления»: от 1 до 8, по возрастанию".into());
     }
     if t.iter().any(|x| x.years == 0 || x.years > 16 || x.share_ppm > PPM) {
         return Err("Срок «Накопления» — 1–16 лет, доля — не больше 100%".into());
     }
+    Ok(())
+}
+
+/// Таблица сроков «Накопления» (параметр регулятора).
+#[update(guard = "require_owner")]
+fn owner_set_savings_terms(t: Vec<SavingsTerm>) -> Result<(), String> {
+    validate_savings_terms(&t)?;
+    update_config(|c| c.savings_terms = t);
     Ok(())
 }
 
