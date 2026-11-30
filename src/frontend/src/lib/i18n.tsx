@@ -57,7 +57,7 @@ const ru = {
 
   regTitle: "Скорость генезиса",
   regLead:
-    "Если рыночная цена TIME ниже стоимости часа корзины, скорость снижается, а разница уходит в казну проекта. Шаг — не больше 2% в сутки.",
+    "Если рыночная цена TIME ниже стоимости часа корзины, скорость снижается на столько же процентов, а разница уходит в казну проекта. Регулятор делает шаг раз в сутки.",
   regSpeed: "Текущая скорость",
   regTarget: "Цель: стоимость часа корзины",
   regMarket: "Рыночная цена TIME",
@@ -231,7 +231,7 @@ const en: Dict = {
 
   regTitle: "Genesis rate",
   regLead:
-    "If the market price of TIME is below the hourly cost of the basket, the rate goes down and the difference goes to the project treasury. The step is at most 2% a day.",
+    "If the market price of TIME is below the hourly cost of the basket, the rate goes down by the same percentage and the difference goes to the project treasury. The regulator steps once a day.",
   regSpeed: "Current rate",
   regTarget: "Target: hourly cost of the basket",
   regMarket: "Market price of TIME",
