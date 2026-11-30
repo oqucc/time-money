@@ -2181,3 +2181,21 @@ button.ofc-row-cards:hover {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+/* Таблица сроков «Накопления» в параметрах */
+
+.terms-editor {
+  display: grid;
+  gap: 12px;
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.terms-editor .sub-title {
+  margin: 0;
+}
+
+.terms-editor .cell {
+  max-width: 120px;
+}

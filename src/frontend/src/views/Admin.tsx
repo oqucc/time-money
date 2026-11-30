@@ -422,10 +422,121 @@ function Params({ identity, data, refresh }: Props) {
           </div>
         )}
       </form>
+      <SavingsTermsEditor identity={identity} data={data} refresh={refresh} />
       <p className="muted params-treasury">
         {ru ? "Казна" : "Treasury"}: {timeString(data.stats.treasury_e8s, lang, 4)} TIME ·{" "}
         {ru ? "текущая скорость" : "current rate"} {percent(data.stats.k_ppm, lang, 1)}
       </p>
     </section>
+  );
+}
+
+/**
+ * Таблица сроков «Накопления»: доля банковской части генезиса, которая идёт бонусом.
+ * Отдельная команда ядра (`owner_set_savings_terms`), но для владельца — тот же экран.
+ */
+function SavingsTermsEditor({ identity, data, refresh }: Props) {
+  const { lang } = useI18n();
+  const { busy, run } = useAction();
+  const ru = lang === "ru";
+  const terms = data.stats.savings_terms;
+  const owner = data.role.is_owner;
+  const initial = useCallback(() => terms.map((x) => String(Number(x.share_ppm) / 10_000)), [terms]);
+  const [form, setForm] = useState<string[]>(initial);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) setForm(initial());
+  }, [initial, editing]);
+
+  const parsed = form.map((v) => {
+    const ppm = parseScaled(v, 4); // проценты × 10⁴ = ppm
+    return ppm !== null && ppm <= 1_000_000n ? ppm : null;
+  });
+  const invalid = parsed.some((x) => x === null);
+  const changed = parsed.some((x, i) => x !== null && x !== terms[i]?.share_ppm);
+  const k = data.stats.k_ppm;
+  const fmt = (n: number) => n.toLocaleString(ru ? "ru-RU" : "en-US", { maximumFractionDigits: 2 });
+  const yearsLabel = (y: number) => (ru ? (y === 1 ? "1 год" : y < 5 ? `${y} года` : `${y} лет`) : `${y} ${y === 1 ? "year" : "years"}`);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (invalid) return;
+    void run("terms", async () => {
+      const next = terms.map((x, i) => ({ years: x.years, share_ppm: parsed[i] as bigint }));
+      unwrap(await coreActor(identity).owner_set_savings_terms(next));
+      await refresh();
+      setEditing(false);
+      return ru ? "Таблица сроков «Накопления» сохранена" : "Savings terms saved";
+    });
+  };
+
+  return (
+    <form className="terms-editor" onSubmit={submit}>
+      <h3 className="sub-title">{ru ? "Сроки «Накопления»" : "Savings terms"}</h3>
+      <p className="muted small">
+        {ru
+          ? "Какая доля банковской части генезиса (1 − скорость) идёт бонусом к вложенному времени, за весь срок. 100% — вся банковская доля."
+          : "Which share of the bank's part of genesis (1 − rate) is paid as a bonus on saved time, for the whole term. 100% is the entire bank share."}
+      </p>
+      <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">{ru ? "Срок" : "Term"}</th>
+            <th scope="col">{ru ? "Доля банковской части, %" : "Share of bank part, %"}</th>
+            <th scope="col" className="num">{ru ? "Бонус при цене на цели" : "Bonus at target price"}</th>
+            <th scope="col" className="num">{ru ? "Бонус сейчас" : "Bonus now"}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {terms.map((t, i) => {
+            const share = parsed[i] !== null ? Number(parsed[i]) / 1_000_000 : null;
+            const atTarget = share !== null ? share * (1 - Number(data.stats.params.k_max_ppm) / 1_000_000) * 100 : null;
+            const now = share !== null ? share * (1 - Number(k) / 1_000_000) * 100 : null;
+            return (
+              <tr key={t.years}>
+                <td>{yearsLabel(t.years)}</td>
+                <td>
+                  <input
+                    className="cell"
+                    inputMode="decimal"
+                    value={form[i] ?? ""}
+                    disabled={!owner || busy !== null}
+                    aria-label={`${yearsLabel(t.years)}: ${ru ? "доля, %" : "share, %"}`}
+                    aria-invalid={parsed[i] === null}
+                    onChange={(e) => {
+                      setEditing(true);
+                      const next = [...form];
+                      next[i] = e.target.value;
+                      setForm(next);
+                    }}
+                  />
+                </td>
+                <td className="num">{atTarget !== null ? `+${fmt(atTarget)}%` : "—"}</td>
+                <td className="num">{now !== null ? `+${fmt(now)}%` : "—"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {owner && (
+        <div className="params-actions">
+          <button className="btn btn-primary" disabled={busy !== null || invalid || !changed}>
+            {busy === "terms" ? (ru ? "Сохраняю…" : "Saving…") : ru ? "Сохранить сроки" : "Save terms"}
+          </button>
+          {editing && (
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => {
+                setEditing(false);
+                setForm(initial());
+              }}
+            >
+              {ru ? "Сбросить" : "Reset"}
+            </button>
+          )}
+        </div>
+      )}
+    </form>
   );
 }
