@@ -5,7 +5,7 @@ import { coreActor, unwrap } from "../lib/ic";
 import type { AppData } from "../lib/hooks";
 import { useToast } from "../lib/hooks";
 import { useI18n } from "../lib/i18n";
-import type { UserRow } from "../bindings/time_core";
+import type { Params as ParamsT, UserRow } from "../bindings/time_core";
 import { BasketGrid } from "../components/BasketGrid";
 import { dateTime, parseScaled, percent, shortPrincipal, timeString, usd } from "../lib/format";
 
@@ -28,7 +28,7 @@ export function Admin({ identity, data, refresh }: Props) {
       <Market identity={identity} data={data} refresh={refresh} />
       <BasketGrid identity={identity} data={data} refresh={refresh} />
       <Admins identity={identity} data={data} />
-      <Params data={data} />
+      <Params identity={identity} data={data} refresh={refresh} />
     </main>
   );
 }
@@ -310,38 +310,121 @@ function Admins({ identity, data }: { identity: Identity; data: AppData }) {
   );
 }
 
-function Params({ data }: { data: AppData }) {
+type ParamKind = "pct" | "days" | "int";
+type ParamField = { key: keyof ParamsT; kind: ParamKind; ru: string; en: string; hintRu?: string; hintEn?: string };
+
+const PARAM_FIELDS: ParamField[] = [
+  { key: "k_min_ppm", kind: "pct", ru: "Скорость генезиса: минимум", en: "Genesis rate: minimum" },
+  { key: "k_max_ppm", kind: "pct", ru: "Скорость генезиса: максимум", en: "Genesis rate: maximum", hintRu: "Разница до 100% всегда идёт в казну", hintEn: "The remainder up to 100% always goes to the treasury" },
+  { key: "max_step_ppm", kind: "pct", ru: "Шаг скорости за сутки", en: "Rate step per day", hintRu: "100% — без ограничения", hintEn: "100% means no limit" },
+  { key: "alpha_ppm", kind: "pct", ru: "Чувствительность α", en: "Sensitivity α", hintRu: "100%: отклонение цены на 10% меняет скорость на 10%", hintEn: "100%: a 10% price gap moves the rate by 10%" },
+  { key: "min_countries", kind: "int", ru: "Минимум стран в корзине", en: "Minimum countries" },
+  { key: "max_basket_jump_ppm", kind: "pct", ru: "Допустимый скачок корзины", en: "Allowed basket jump", hintRu: "Больше — только с отметкой «скачок верен»", hintEn: "Larger only with the “jump is correct” mark" },
+  { key: "sma_days", kind: "int", ru: "Окно средней, дней", en: "Average window, days" },
+  { key: "tick_interval_secs", kind: "days", ru: "Интервал регулятора, дней", en: "Regulator interval, days" },
+  { key: "price_max_age_secs", kind: "days", ru: "Цена устаревает через, дней", en: "Price goes stale after, days" },
+  { key: "oracle_max_age_secs", kind: "days", ru: "Корзина устаревает через, дней", en: "Basket goes stale after, days" },
+  { key: "preverify_cap_secs", kind: "days", ru: "Накопление до подтверждения, дней", en: "Accrual before verification, days" },
+  { key: "registrations_per_hour", kind: "int", ru: "Регистраций в час", en: "Registrations per hour" },
+];
+
+const toText = (kind: ParamKind, v: bigint | number) =>
+  kind === "pct" ? String(Number(v) / 10_000) : kind === "days" ? String(Number(v) / 86_400) : String(v);
+
+function fromText(kind: ParamKind, s: string): bigint | null {
+  if (kind === "pct") return parseScaled(s, 4); // проценты × 10⁴ = ppm
+  if (kind === "days") {
+    const hundredths = parseScaled(s, 2);
+    return hundredths === null ? null : hundredths * 864n;
+  }
+  return /^\d{1,9}$/.test(s.trim()) ? BigInt(s.trim()) : null;
+}
+
+function Params({ identity, data, refresh }: Props) {
   const { t, lang } = useI18n();
+  const { busy, run } = useAction();
   const p = data.stats.params;
   const ru = lang === "ru";
-  const d = ru ? "дн" : "d";
-  const days = (s: bigint) => `${Number(s) / 86_400} ${d}`;
-  const rows: [string, string][] = [
-    [ru ? "Чувствительность α" : "Sensitivity α", percent(p.alpha_ppm, lang, 0)],
-    [ru ? "Скорость: мин. и макс." : "Rate: min and max", `${percent(p.k_min_ppm, lang)} / ${percent(p.k_max_ppm, lang)}`],
-    [ru ? "Шаг скорости" : "Rate step", percent(p.max_step_ppm, lang, 1)],
-    [ru ? "Интервал регулятора" : "Regulator interval", days(p.tick_interval_secs)],
-    [ru ? "Окно средней" : "Average window", `${p.sma_days} ${d}`],
-    [ru ? "Минимум стран" : "Minimum countries", String(p.min_countries)],
-    [ru ? "Допустимый скачок корзины" : "Allowed basket jump", percent(p.max_basket_jump_ppm, lang)],
-    [ru ? "Накопление до подтверждения" : "Accrual before verification", days(p.preverify_cap_secs)],
-    [ru ? "Регистраций в час" : "Registrations per hour", String(p.registrations_per_hour)],
-    [ru ? "Казна" : "Treasury", `${timeString(data.stats.treasury_e8s, lang, 4)} TIME`],
-  ];
+  const owner = data.role.is_owner;
+  const initial = useCallback(
+    () => Object.fromEntries(PARAM_FIELDS.map((f) => [f.key, toText(f.kind, p[f.key])])) as Record<string, string>,
+    [p],
+  );
+  const [form, setForm] = useState<Record<string, string>>(initial);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) setForm(initial());
+  }, [initial, editing]);
+
+  const parsed = PARAM_FIELDS.map((f) => ({ f, v: fromText(f.kind, form[f.key] ?? "") }));
+  const invalid = parsed.some((x) => x.v === null);
+  const changed = parsed.some((x) => x.v !== null && x.v !== BigInt(p[x.f.key]));
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (invalid) return;
+    const next = { ...p } as Record<string, bigint | number>;
+    parsed.forEach(({ f, v }) => {
+      next[f.key] = typeof p[f.key] === "number" ? Number(v) : (v as bigint);
+    });
+    void run("params", async () => {
+      unwrap(await coreActor(identity).owner_set_params(next as unknown as ParamsT));
+      await refresh();
+      setEditing(false);
+      return t("adminParamsSaved");
+    });
+  };
+
   return (
     <section className="admin-block" aria-labelledby="adm-params">
       <h2 id="adm-params" className="section-title">
         {t("adminParams")}
       </h2>
-      <p className="lead-sm">{t("adminParamsHint")}</p>
-      <dl className="params">
-        {rows.map(([k, v]) => (
-          <div key={k}>
-            <dt>{k}</dt>
-            <dd>{v}</dd>
-          </div>
+      <p className="lead-sm">{owner ? t("adminParamsHintOwner") : t("adminParamsHint")}</p>
+      <form className="params-form" onSubmit={submit}>
+        {parsed.map(({ f, v }) => (
+          <label key={f.key} className="field">
+            <span>
+              {ru ? f.ru : f.en}
+              {f.kind === "pct" ? ", %" : ""}
+            </span>
+            <input
+              inputMode="decimal"
+              value={form[f.key] ?? ""}
+              disabled={!owner || busy !== null}
+              aria-invalid={v === null}
+              onChange={(e) => {
+                setEditing(true);
+                setForm({ ...form, [f.key]: e.target.value });
+              }}
+            />
+            {(ru ? f.hintRu : f.hintEn) && <small>{ru ? f.hintRu : f.hintEn}</small>}
+          </label>
         ))}
-      </dl>
+        {owner && (
+          <div className="params-actions">
+            <button className="btn btn-primary" disabled={busy !== null || invalid || !changed}>
+              {busy === "params" ? t("gridSaving") : t("adminParamsSave")}
+            </button>
+            {editing && (
+              <button
+                type="button"
+                className="btn btn-quiet"
+                onClick={() => {
+                  setEditing(false);
+                  setForm(initial());
+                }}
+              >
+                {t("gridReset")}
+              </button>
+            )}
+          </div>
+        )}
+      </form>
+      <p className="muted params-treasury">
+        {ru ? "Казна" : "Treasury"}: {timeString(data.stats.treasury_e8s, lang, 4)} TIME ·{" "}
+        {ru ? "текущая скорость" : "current rate"} {percent(data.stats.k_ppm, lang, 1)}
+      </p>
     </section>
   );
 }

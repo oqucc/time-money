@@ -76,12 +76,16 @@ thread_local! {
 }
 
 #[ic_cdk::update]
-fn get_exchange_rate(req: GetExchangeRateRequest) -> Result<ExchangeRate, ExchangeRateError> {
+async fn get_exchange_rate(req: GetExchangeRateRequest) -> Result<ExchangeRate, ExchangeRateError> {
     CALLS.with(|c| *c.borrow_mut() += 1);
     if ic_cdk::api::msg_cycles_available() < 1_000_000_000 {
         return Err(ExchangeRateError::NotEnoughCycles);
     }
     ic_cdk::api::msg_cycles_accept(20_000_000);
+    // Как настоящий XRC, отвечаем не мгновенно: несколько раундов консенсуса.
+    for _ in 0..3 {
+        let _ = ic_cdk::management_canister::raw_rand().await;
+    }
     let sym = req.quote_asset.symbol.clone();
     if sym == "BRL" && req.timestamp.is_none() {
         return Err(ExchangeRateError::ForexInvalidTimestamp);

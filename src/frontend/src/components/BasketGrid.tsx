@@ -5,7 +5,7 @@ import type { AppData } from "../lib/hooks";
 import { useToast } from "../lib/hooks";
 import { useI18n } from "../lib/i18n";
 import { COUNTRY_CATALOG, type CatalogCountry } from "../lib/countries";
-import { dateOnly, parseScaled, usd } from "../lib/format";
+import { dateOnly, parseScaled, percent, usd } from "../lib/format";
 import type { FxRate } from "../bindings/time_core";
 
 /**
@@ -418,14 +418,17 @@ export function BasketGrid({
                         >
                           {busy === r.c.code ? t("gridSaving") : t("gridSave")}
                         </button>
-                        <label className="check check-sm">
-                          <input
-                            type="checkbox"
-                            checked={force[r.c.code] ?? false}
-                            onChange={(e) => setForce({ ...force, [r.c.code]: e.target.checked })}
-                          />
-                          <span>{t("gridForce")}</span>
-                        </label>
+                        {r.savedUsd !== null && (
+                          // Проверка скачка имеет смысл, только если есть прошлое значение.
+                          <label className="check check-sm">
+                            <input
+                              type="checkbox"
+                              checked={force[r.c.code] ?? false}
+                              onChange={(e) => setForce({ ...force, [r.c.code]: e.target.checked })}
+                            />
+                            <span>{t("gridForce", { pct: percent(data.stats.params.max_basket_jump_ppm, lang) })}</span>
+                          </label>
+                        )}
                         {drafts[r.c.code] && (
                           <button className="btn btn-quiet btn-sm" onClick={() => clearDraft(r.c.code)}>
                             {t("gridReset")}

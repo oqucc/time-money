@@ -227,9 +227,10 @@ fn oracle_median_sma_and_jump_protection() {
     assert_eq!(o.sma_usd_micro, Some(145_000_000));
     assert_eq!(o.target_price_usd_micro, Some(145_000_000 / 730));
 
-    // Скачок +50% без force отклоняется, с force — проходит.
-    assert!(env.upsert_country("AA", 210_000, 1_000_000, false).unwrap_err().contains("превышает"));
-    env.upsert_country("AA", 210_000, 1_000_000, true).unwrap();
+    // Допустимый скачок — 100%: +90% проходит, +150% без force отклоняется, с force — проходит.
+    env.upsert_country("BB", 285_000, 1_000_000, false).unwrap();
+    assert!(env.upsert_country("AA", 350_000, 1_000_000, false).unwrap_err().contains("превышает"));
+    env.upsert_country("AA", 350_000, 1_000_000, true).unwrap();
 
     // Некорректные данные.
     assert!(env.upsert_country("aa", 1, 1, false).is_err());
@@ -248,32 +249,65 @@ fn regulator_safe_mode_then_lowers_k_and_feeds_treasury() {
     assert!(matches!(r.status, RegulatorStatus::SafeMode(_)));
     assert_eq!(r.k_after_ppm, 1_000_000);
 
+    // Меньше 4 стран — безопасный режим.
     env.upsert_country("AA", 300_000, 1_000_000, false).unwrap();
     env.upsert_country("BB", 300_000, 1_000_000, false).unwrap();
-    // Цель ≈ 0.41 USD; рынок 0.20 USD — сильно ниже.
+    env.upsert_country("CC", 300_000, 1_000_000, false).unwrap();
     let _: Result<(), String> = env.update(owner(), "admin_set_market_price", encode_args((200_000u64,)).unwrap());
+    let r: Result<TickReport, String> = env.update(owner(), "admin_regulator_tick", encode_args(()).unwrap());
+    assert!(matches!(r.unwrap().status, RegulatorStatus::SafeMode(m) if m.contains('4')));
+
+    env.upsert_country("DD", 300_000, 1_000_000, false).unwrap();
+    // Цель T = 300 / 730 ≈ 0.411 USD; рынок 0.20 USD → d ≈ −51.3% → k ≈ 48.7%.
+    // Шаг не ограничен: k сразу встаёт на нужное значение.
     let r: Result<TickReport, String> = env.update(owner(), "admin_regulator_tick", encode_args(()).unwrap());
     let r = r.unwrap();
     assert_eq!(r.status, RegulatorStatus::Active);
-    assert_eq!(r.k_after_ppm, 980_000, "шаг ограничен 2%");
+    let target = 300_000_000u64 / 730;
+    let expected_k = 1_000_000 - (target - 200_000) * 1_000_000 / target;
+    approx(r.k_after_ppm, expected_k, 100);
 
-    // Час при k = 0.98: пользователю 0.98 TIME, казне 0.02 TIME.
+    // Час при k ≈ 0.487: пользователю ≈ 0.487 TIME, казне остальное.
     let _ = env.claim(alice()); // обнулить накопленное (может быть «нечего получать»)
     let treasury_before = env.stats().treasury_e8s;
     env.advance(HOUR);
     let ok = env.claim(alice()).unwrap();
-    approx(ok.amount_e8s, 98 * TIME / 100, TIME / 1000);
-    approx(env.stats().treasury_e8s - treasury_before, 2 * TIME / 100, TIME / 1000);
+    approx(ok.amount_e8s, expected_k * TIME / 1_000_000, TIME / 1000);
+    approx(env.stats().treasury_e8s - treasury_before, (1_000_000 - expected_k) * TIME / 1_000_000, TIME / 1000);
 
-    // Таймер раз в час не делает шаг раньше суточного интервала — k не меняется.
+    // Таймер раз в час не делает шаг раньше суточного интервала.
+    let _: Result<(), String> = env.update(owner(), "admin_set_market_price", encode_args((500_000u64,)).unwrap());
     env.advance(3 * HOUR);
     let k: Vec<KPoint> = env.query(owner(), "get_k_history", encode_args((10u32,)).unwrap());
-    assert_eq!(k.last().unwrap().k_ppm, 980_000);
-    // А через сутки таймер сам делает следующий шаг.
+    approx(k.last().unwrap().k_ppm, expected_k, 100);
+    // Через сутки цена выше цели → таймер поднимает k сразу до потолка 99%.
     env.advance(DAY);
     env.advance(HOUR);
     let k: Vec<KPoint> = env.query(owner(), "get_k_history", encode_args((10u32,)).unwrap());
-    assert_eq!(k.last().unwrap().k_ppm, 960_000, "суточный шаг регулятора по таймеру");
+    assert_eq!(k.last().unwrap().k_ppm, 990_000, "потолок скорости 99%");
+}
+
+#[test]
+fn owner_sets_params_with_validation() {
+    let env = setup();
+    let mut p = env.stats().params;
+    assert_eq!((p.k_min_ppm, p.k_max_ppm, p.max_step_ppm, p.min_countries, p.max_basket_jump_ppm), (10_000, 990_000, 1_000_000, 4, 1_000_000));
+    p.min_countries = 5;
+    p.k_min_ppm = 20_000;
+    let r: Result<(), String> = env.update(owner(), "owner_set_params", encode_one(p.clone()).unwrap());
+    r.unwrap();
+    assert_eq!(env.stats().params, p);
+    // Не владелец не может менять параметры.
+    assert!(env.pic.update_call(env.core, alice(), "owner_set_params", encode_one(p.clone()).unwrap()).is_err()
+        || {
+            let r: Result<(), String> = env.update(alice(), "owner_set_params", encode_one(p.clone()).unwrap());
+            r.is_err()
+        });
+    // Некорректные значения отклоняются.
+    let mut bad = p.clone();
+    bad.k_min_ppm = 999_000; // больше максимума
+    let r: Result<(), String> = env.update(owner(), "owner_set_params", encode_one(bad).unwrap());
+    assert!(r.is_err());
 }
 
 #[test]
@@ -295,10 +329,13 @@ fn upgrade_preserves_all_state() {
     let before_stats = env.stats();
     let before_oracle: OracleView = env.query(owner(), "get_oracle", encode_args(()).unwrap());
 
-    // Обновление тем же кодом без аргументов (как при обычном деплое новой версии).
+    // Обновление как при настоящей выкладке: остановить (канистра дожидается ответов
+    // на свои исходящие вызовы, например к XRC), обновить тем же кодом, запустить.
+    env.pic.stop_canister(env.core, Some(owner())).expect("stop");
     env.pic
         .upgrade_canister(env.core, wasm("TIME_CORE_WASM"), encode_one(None::<InitArgs>).unwrap(), Some(owner()))
         .expect("upgrade");
+    env.pic.start_canister(env.core, Some(owner())).expect("start");
 
     let after_alice = env.me(alice());
     let after_bob = env.me(bob());
@@ -440,11 +477,35 @@ fn fx_refreshes_daily_by_timer() {
     for _ in 0..25 {
         env.advance(HOUR);
     }
-    for _ in 0..5 {
+    for _ in 0..20 {
         env.pic.tick();
     }
     let rates: Vec<FxRate> = env.query(owner(), "get_fx_rates", encode_args(()).unwrap());
     assert_eq!(rates[0].local_per_usd_micro, 51_000_000);
     let oracle: OracleView = env.query(owner(), "get_oracle", encode_args(()).unwrap());
     assert_eq!(oracle.countries[0].country.local_per_usd_micro, 51_000_000);
+}
+
+#[test]
+fn upgrade_is_refused_while_outgoing_calls_are_pending() {
+    let env = setup();
+    install_mock_xrc(&env);
+    // Запрос курсов отправлен, но ответ XRC ещё не пришёл.
+    let msg = env
+        .pic
+        .submit_call(env.core, owner(), "admin_refresh_fx", encode_one(vec!["MXN".to_string()]).unwrap())
+        .unwrap();
+    env.pic.tick();
+    let r = env.pic.upgrade_canister(env.core, wasm("TIME_CORE_WASM"), encode_one(None::<InitArgs>).unwrap(), Some(owner()));
+    assert!(r.is_err(), "обновление во время исходящего вызова должно отклоняться");
+
+    // Ответ пришёл — обновление проходит, курс сохранён.
+    let res = env.pic.await_call(msg).unwrap();
+    let res: Result<Vec<FxResult>, String> = decode_one(&res).unwrap();
+    assert!(res.unwrap()[0].rate.is_some());
+    env.pic
+        .upgrade_canister(env.core, wasm("TIME_CORE_WASM"), encode_one(None::<InitArgs>).unwrap(), Some(owner()))
+        .expect("upgrade после завершения вызовов");
+    let rates: Vec<FxRate> = env.query(owner(), "get_fx_rates", encode_args(()).unwrap());
+    assert_eq!(rates.len(), 1);
 }

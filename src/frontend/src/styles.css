@@ -953,6 +953,28 @@ code {
   font-size: 16px;
 }
 
+.params-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 20px 18px;
+  align-items: start;
+}
+
+.params-form input:disabled {
+  opacity: 0.75;
+}
+
+.params-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.params-treasury {
+  margin-top: 18px;
+}
+
 /* ───────────── Сетка корзин ───────────── */
 
 .grid-summary {

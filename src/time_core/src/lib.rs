@@ -18,7 +18,7 @@ pub mod xrc;
 use candid::{Nat, Principal};
 use ic_cdk::api::{msg_caller, time};
 use ic_cdk::call::Call;
-use ic_cdk::{init, post_upgrade, query, update};
+use ic_cdk::{init, post_upgrade, pre_upgrade, query, update};
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap, StableCell};
 use icrc_ledger_types::icrc1::account::Account;
@@ -31,7 +31,7 @@ use types::*;
 
 type Memory = VirtualMemory<DefaultMemoryImpl>;
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const MAX_COUNTRIES: u64 = 32;
 const MAX_ADMINS: usize = 10;
 const HISTORY_RESPONSE_DAYS: u64 = 120;
@@ -305,6 +305,21 @@ fn init(args: Option<InitArgs>) {
     start_timer();
 }
 
+/// Обновление посреди исходящего вызова опасно: ответ придёт в новый код, а
+/// продолжение старого (например, сага выдачи TIME) потеряется — сумма застрянет
+/// «в процессе». Поэтому, пока идут вызовы, обновление отклоняется: выкладку
+/// достаточно повторить через минуту. Все наши вызовы завершаются за конечное время.
+#[pre_upgrade]
+fn pre_upgrade() {
+    let claims = IN_FLIGHT.with(|f| f.borrow().len());
+    let fx = FX_BUSY.with(|b| *b.borrow());
+    if claims > 0 || fx {
+        ic_cdk::trap(format!(
+            "Обновление отложено: идут исходящие вызовы (выдач TIME: {claims}, курсы: {fx}). Повторите через минуту"
+        ));
+    }
+}
+
 #[post_upgrade]
 fn post_upgrade(args: Option<InitArgs>) {
     // Данные уже в stable memory. Аргументы при обновлении меняют только ID леджера,
@@ -312,8 +327,25 @@ fn post_upgrade(args: Option<InitArgs>) {
     if let Some(InitArgs { ledger: Some(l), .. }) = args {
         update_config(|c| c.ledger = Some(l));
     }
-    update_config(|c| c.schema_version = SCHEMA_VERSION);
+    migrate();
     start_timer();
+}
+
+/// Миграции хранимой конфигурации между версиями схемы. Каждая — один раз.
+fn migrate() {
+    let from = config().schema_version;
+    if from < 2 {
+        // 30.11.2026, решение основателя: скорость 1–99%, шаг без ограничения,
+        // минимум 4 страны, допустимый скачок корзины 100%.
+        update_config(|c| {
+            c.params.k_min_ppm = 10_000;
+            c.params.k_max_ppm = 990_000;
+            c.params.max_step_ppm = PPM;
+            c.params.min_countries = 4;
+            c.params.max_basket_jump_ppm = PPM;
+        });
+    }
+    update_config(|c| c.schema_version = SCHEMA_VERSION);
 }
 
 // ───────────────────────────── Пользователь ─────────────────────────────
@@ -1013,8 +1045,11 @@ fn validate_params(p: &Params) -> Result<(), String> {
     if p.k_min_ppm > p.k_max_ppm || p.k_max_ppm > PPM || p.k_min_ppm == 0 {
         return Err("Нужно 0 < k_min ≤ k_max ≤ 1.0".into());
     }
-    if p.max_step_ppm == 0 || p.max_step_ppm > 200_000 {
-        return Err("Шаг k: от 0 до 20%".into());
+    if p.max_step_ppm == 0 || p.max_step_ppm > PPM {
+        return Err("Шаг скорости: больше 0 и не больше 100%".into());
+    }
+    if p.max_basket_jump_ppm == 0 {
+        return Err("Допустимый скачок корзины должен быть больше 0".into());
     }
     if p.alpha_ppm > 10 * PPM {
         return Err("α не больше 10".into());

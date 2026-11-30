@@ -41,7 +41,8 @@ pub struct Params {
     pub k_min_ppm: u64,
     /// Верхняя граница множителя k (≤ 1.0 до решения по P > T).
     pub k_max_ppm: u64,
-    /// Максимальное изменение k за один шаг регулятора.
+    /// Максимальное изменение k за один шаг регулятора. 100% — без ограничения:
+    /// k сразу встаёт туда, куда указывает отклонение цены (решение 30.11.2026).
     pub max_step_ppm: u64,
     /// Минимальный интервал между шагами регулятора, сек.
     pub tick_interval_secs: u64,
@@ -65,14 +66,14 @@ impl Default for Params {
     fn default() -> Self {
         Self {
             alpha_ppm: 1_000_000,
-            k_min_ppm: 500_000,
-            k_max_ppm: 1_000_000,
-            max_step_ppm: 20_000,
+            k_min_ppm: 10_000,
+            k_max_ppm: 990_000,
+            max_step_ppm: 1_000_000,
             tick_interval_secs: 86_400,
             price_max_age_secs: 2 * 86_400,
             oracle_max_age_secs: 45 * 86_400,
-            min_countries: 2,
-            max_basket_jump_ppm: 300_000,
+            min_countries: 4,
+            max_basket_jump_ppm: 1_000_000,
             sma_days: 50,
             preverify_cap_secs: 30 * 86_400,
             registrations_per_hour: 1_000,
