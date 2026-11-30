@@ -193,6 +193,16 @@ fn one_human_one_account_and_access_control() {
     assert!(err.contains("другом аккаунте"), "{err}");
     assert!(env.verify(alice(), "human-2").unwrap_err().contains("Уже"));
 
+    // Отзыв и повторное подтверждение ТОГО ЖЕ аккаунта тем же идентификатором — можно.
+    let _: Result<(), String> = env.update(owner(), "admin_revoke_verification", encode_args((alice(),)).unwrap());
+    assert!(!env.me(alice()).verified);
+    env.verify(alice(), "human-1").unwrap();
+    assert!(env.me(alice()).verified);
+    // А чужой аккаунт этим идентификатором по-прежнему не подтвердить, даже после отзыва.
+    let _: Result<(), String> = env.update(owner(), "admin_revoke_verification", encode_args((alice(),)).unwrap());
+    assert!(env.verify(bob(), "human-1").unwrap_err().contains("другом аккаунте"));
+    env.verify(alice(), "human-1").unwrap();
+
     // Анонимный вызов отклоняется guard'ом.
     let anon = env.pic.update_call(env.core, Principal::anonymous(), "register", encode_args(()).unwrap());
     assert!(anon.is_err());

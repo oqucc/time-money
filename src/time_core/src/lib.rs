@@ -485,8 +485,13 @@ fn verify_internal(p: Principal, provider: &str, nullifier: &str, now: u64) -> R
         return Err("Уже верифицирован".into());
     }
     let key = format!("{provider}:{nullifier}");
-    if NULLIFIERS.with(|n| n.borrow().contains_key(&key)) {
-        return Err("Этот человек уже верифицирован на другом аккаунте".into());
+    // Nullifier навсегда привязан к первому аккаунту. Тот же аккаунт может пройти
+    // подтверждение снова (например, после отзыва); любой другой — нет.
+    match NULLIFIERS.with(|n| n.borrow().get(&key)) {
+        Some(StoredPrincipal(owner)) if owner != p => {
+            return Err("Этот человек уже подтверждён на другом аккаунте".into());
+        }
+        _ => {}
     }
     let cap = params().preverify_cap_secs * NS_PER_SEC;
     // Учесть накопленное до верификации (не дольше лимита), остаток окна сгорает.
