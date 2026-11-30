@@ -5,8 +5,9 @@ import { coreActor, unwrap } from "../lib/ic";
 import type { AppData } from "../lib/hooks";
 import { useToast } from "../lib/hooks";
 import { useI18n } from "../lib/i18n";
-import type { CountryInput, UserRow } from "../bindings/time_core";
-import { dateTime, milli, parseScaled, percent, shortPrincipal, timeString, usd } from "../lib/format";
+import type { UserRow } from "../bindings/time_core";
+import { BasketGrid } from "../components/BasketGrid";
+import { dateTime, parseScaled, percent, shortPrincipal, timeString, usd } from "../lib/format";
 
 type Props = { identity: Identity; data: AppData; refresh: () => Promise<void> };
 
@@ -25,7 +26,7 @@ export function Admin({ identity, data, refresh }: Props) {
       <h1 className="page-title">{t("adminTitle")}</h1>
       <Users identity={identity} refresh={refresh} />
       <Market identity={identity} data={data} refresh={refresh} />
-      <Basket identity={identity} data={data} refresh={refresh} />
+      <BasketGrid identity={identity} data={data} refresh={refresh} />
       <Admins identity={identity} data={data} />
       <Params data={data} />
     </main>
@@ -225,149 +226,6 @@ function Market({ identity, data, refresh }: Props) {
       >
         {t("adminTick")}
       </button>
-    </section>
-  );
-}
-
-const emptyCountry = {
-  code: "",
-  name: "",
-  currency: "",
-  basket: "",
-  fx: "",
-  period: "",
-  source_url: "",
-  source_sha256: "",
-};
-
-function Basket({ identity, data, refresh }: Props) {
-  const { t, lang } = useI18n();
-  const { busy, run } = useAction();
-  const [f, setF] = useState(emptyCountry);
-  const [force, setForce] = useState(false);
-  const set = (k: keyof typeof emptyCountry) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
-
-  const basket = parseScaled(f.basket, 3);
-  const fx = parseScaled(f.fx, 6);
-  const valid = /^[A-Z]{2,3}$/.test(f.code) && /^[A-Z]{3}$/.test(f.currency) && f.name.trim() && basket && fx;
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!valid || !basket || !fx) return;
-    const input: CountryInput = {
-      code: f.code,
-      name: f.name,
-      currency: f.currency,
-      basket_local_milli: basket,
-      local_per_usd_micro: fx,
-      period: f.period,
-      source_url: f.source_url.trim(),
-      source_sha256: f.source_sha256.trim(),
-    };
-    void run("country", async () => {
-      unwrap(await coreActor(identity).oracle_upsert_country(input, force));
-      setF(emptyCountry);
-      setForce(false);
-      await refresh();
-      return t("adminCountrySaved");
-    });
-  };
-
-  return (
-    <section className="admin-block" aria-labelledby="adm-basket">
-      <h2 id="adm-basket" className="section-title">
-        {t("adminBasket")}
-      </h2>
-      <p className="lead-sm">{t("adminBasketHint")}</p>
-      {data.oracle.countries.length > 0 && (
-        <ul className="country-list">
-          {data.oracle.countries.map(({ country: c, basket_usd_micro }) => (
-            <li key={c.code}>
-              <span>
-                <strong>{c.code}</strong> {c.name}
-              </span>
-              <span className="muted">
-                <span>{milli(c.basket_local_milli, lang, c.currency)}</span>
-                <span>{usd(basket_usd_micro, lang)}</span>
-              </span>
-              <span className="country-actions">
-                <button
-                  className="btn btn-quiet"
-                  onClick={() =>
-                    setF({
-                      code: c.code,
-                      name: c.name,
-                      currency: c.currency,
-                      basket: (Number(c.basket_local_milli) / 1000).toString(),
-                      fx: (Number(c.local_per_usd_micro) / 1e6).toString(),
-                      period: c.period,
-                      source_url: c.source_url,
-                      source_sha256: c.source_sha256,
-                    })
-                  }
-                >
-                  {t("adminEdit")}
-                </button>
-                <button
-                  className="btn btn-quiet"
-                  disabled={busy !== null}
-                  onClick={() =>
-                    run(`rm-${c.code}`, async () => {
-                      unwrap(await coreActor(identity).oracle_remove_country(c.code));
-                      await refresh();
-                      return t("adminRemoved");
-                    })
-                  }
-                >
-                  {t("adminRemove")}
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <form className="grid-form" onSubmit={submit}>
-        <label className="field">
-          <span>{t("adminCode")}</span>
-          <input value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} placeholder="MX" maxLength={3} required />
-        </label>
-        <label className="field field-wide">
-          <span>{t("adminName")}</span>
-          <input value={f.name} onChange={set("name")} placeholder="Мексика" maxLength={64} required />
-        </label>
-        <label className="field">
-          <span>{t("adminCurrency")}</span>
-          <input value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value.toUpperCase() })} placeholder="MXN" maxLength={3} required />
-        </label>
-        <label className="field">
-          <span>{t("adminBasketLocal")}</span>
-          <input inputMode="decimal" value={f.basket} onChange={set("basket")} placeholder="2590.51" aria-invalid={f.basket !== "" && !basket} required />
-        </label>
-        <label className="field">
-          <span>{t("adminFx")}</span>
-          <input inputMode="decimal" value={f.fx} onChange={set("fx")} placeholder="18.5" aria-invalid={f.fx !== "" && !fx} required />
-          {basket && fx ? <small>≈ {usd((basket * 1_000_000_000n) / fx, lang)}</small> : null}
-        </label>
-        <label className="field">
-          <span>{t("adminPeriod")}</span>
-          <input value={f.period} onChange={set("period")} placeholder="2026-10" maxLength={16} />
-        </label>
-        <label className="field field-wide">
-          <span>{t("adminSourceUrl")}</span>
-          <input type="url" value={f.source_url} onChange={set("source_url")} placeholder="https://www.inegi.org.mx/…" maxLength={512} />
-        </label>
-        <label className="field field-wide">
-          <span>{t("adminSourceHash")}</span>
-          <input value={f.source_sha256} onChange={set("source_sha256")} maxLength={64} spellCheck={false} />
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
-          <span>{t("adminForce")}</span>
-        </label>
-        <button className="btn btn-primary" disabled={busy !== null || !valid}>
-          {t("adminSaveCountry")}
-        </button>
-      </form>
     </section>
   );
 }
