@@ -9,6 +9,9 @@ publish = false
 [dev-dependencies]
 candid = { workspace = true }
 candid_parser = "0.2"
+serde = { workspace = true }
 icrc-ledger-types = { workspace = true }
 pocket-ic = "16"
 time_core = { path = "../../src/time_core" }
+game_pineapple = { path = "../../src/game_pineapple" }
+ofc = { path = "../../src/ofc" }

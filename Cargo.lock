@@ -733,6 +733,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_pineapple"
+version = "0.1.0"
+dependencies = [
+ "candid",
+ "ciborium",
+ "ic-cdk",
+ "ic-cdk-timers",
+ "ic-stable-structures 0.7.2",
+ "icrc-ledger-types",
+ "ofc",
+ "serde",
+ "sha2",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1257,8 +1272,11 @@ version = "0.1.0"
 dependencies = [
  "candid",
  "candid_parser",
+ "game_pineapple",
  "icrc-ledger-types",
+ "ofc",
  "pocket-ic",
+ "serde",
  "time_core",
 ]
 
@@ -1637,6 +1655,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "ofc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sha2",
 ]
 
 [[package]]

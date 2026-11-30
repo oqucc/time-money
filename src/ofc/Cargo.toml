@@ -1,0 +1,9 @@
+[package]
+name = "ofc"
+version = "0.1.0"
+edition = "2021"
+description = "Правила Open Face Chinese Pineapple (heads-up): оценка рук, фол, роялти, подсчёт, фэнтезиленд, проверяемая раздача"
+
+[dependencies]
+serde = { workspace = true }
+sha2 = { version = "0.10", default-features = false }

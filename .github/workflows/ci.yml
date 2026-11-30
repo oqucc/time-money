@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   backend:
-    name: Ядро — unit и интеграционные тесты
+    name: Ядро и игра — unit и интеграционные тесты
     runs-on: ubuntu-latest
     env:
       LAUNCHER: v16.1.0-2026-11-20-03-19
@@ -25,7 +25,7 @@ jobs:
           tar xzf launcher.tgz
           echo "POCKET_IC_BIN=$PWD/icp-cli-network-launcher-x86_64-linux-${LAUNCHER}/pocket-ic" >> "$GITHUB_ENV"
       - name: Clippy
-        run: cargo clippy -p time_core -- -D warnings
+        run: cargo clippy -p time_core -p ofc -p game_pineapple -p mock_xrc --all-targets -- -D warnings
       - name: Тесты
         run: scripts/test.sh
       - name: Candid-интерфейс совпадает с кодом
@@ -33,6 +33,8 @@ jobs:
           cargo install candid-extractor --locked
           candid-extractor target/wasm32-unknown-unknown/release/time_core.wasm > /tmp/time_core.did
           diff -u src/time_core/time_core.did /tmp/time_core.did
+          candid-extractor target/wasm32-unknown-unknown/release/game_pineapple.wasm > /tmp/game_pineapple.did
+          diff -u src/game_pineapple/game_pineapple.did /tmp/game_pineapple.did
 
   frontend:
     name: Фронтенд — типы и сборка

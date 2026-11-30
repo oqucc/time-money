@@ -55,6 +55,7 @@ const MEM_TOTALS: MemoryId = MemoryId::new(6);
 const MEM_COUNTRIES: MemoryId = MemoryId::new(7);
 const MEM_ORACLE_HISTORY: MemoryId = MemoryId::new(8);
 const MEM_FX: MemoryId = MemoryId::new(9);
+const MEM_OPEX: MemoryId = MemoryId::new(10);
 
 thread_local! {
     static MM: RefCell<MemoryManager<DefaultMemoryImpl>> =
@@ -90,6 +91,9 @@ thread_local! {
     /// День от эпохи → медиана корзин (micro-USD/мес).
     static ORACLE_HISTORY: RefCell<StableBTreeMap<u64, u64, Memory>> =
         RefCell::new(StableBTreeMap::init(mem(MEM_ORACLE_HISTORY)));
+    /// Журнал расходов «Операционных расходов»: номер → запись.
+    static OPEX_JOURNAL: RefCell<StableBTreeMap<u64, OpexSpend, Memory>> =
+        RefCell::new(StableBTreeMap::init(mem(MEM_OPEX)));
     /// Валюта → последний курс из XRC.
     static FX_RATES: RefCell<StableBTreeMap<String, FxRate, Memory>> =
         RefCell::new(StableBTreeMap::init(mem(MEM_FX)));
@@ -101,6 +105,8 @@ thread_local! {
     static REG_WINDOW: RefCell<(u64, u32)> = const { RefCell::new((0, 0)) };
     /// Идёт обновление курсов (не запускать второе параллельно).
     static FX_BUSY: RefCell<bool> = const { RefCell::new(false) };
+    /// Идёт оплата из операционных расходов.
+    static OPEX_BUSY: RefCell<bool> = const { RefCell::new(false) };
     /// Когда последний раз запускали обновление курсов (нс).
     static FX_LAST_RUN: RefCell<u64> = const { RefCell::new(0) };
 }
@@ -312,7 +318,7 @@ fn init(args: Option<InitArgs>) {
 #[pre_upgrade]
 fn pre_upgrade() {
     let claims = IN_FLIGHT.with(|f| f.borrow().len());
-    let fx = FX_BUSY.with(|b| *b.borrow());
+    let fx = FX_BUSY.with(|b| *b.borrow()) || OPEX_BUSY.with(|b| *b.borrow());
     if claims > 0 || fx {
         ic_cdk::trap(format!(
             "Обновление отложено: идут исходящие вызовы (выдач TIME: {claims}, курсы: {fx}). Повторите через минуту"
@@ -889,6 +895,92 @@ fn get_fx_rates() -> Vec<FxRate> {
 fn owner_set_xrc(xrc: Option<Principal>) -> Result<(), String> {
     update_config(|c| c.xrc = xrc);
     Ok(())
+}
+
+// ───────────────────────────── Банк времени: операционные расходы ─────────────────────────────
+
+/// Подтверждён ли человек — для игр и других модулей (без персональных данных).
+#[query]
+fn is_verified(p: Principal) -> bool {
+    get_user(p).is_some_and(|u| u.verified_at.is_some())
+}
+
+/// Счёт «Операционные расходы» в леджере TIME.
+#[query]
+fn get_opex_account() -> Account {
+    Account { owner: ic_cdk::api::canister_self(), subaccount: Some(OPEX_SUBACCOUNT) }
+}
+
+#[query]
+fn get_opex_journal(offset: u64, limit: u64) -> Vec<OpexSpend> {
+    let limit = limit.min(200) as usize;
+    OPEX_JOURNAL.with(|j| j.borrow().iter().rev().skip(offset as usize).take(limit).map(|e| e.value()).collect())
+}
+
+struct OpexGuard;
+impl OpexGuard {
+    fn new() -> Result<Self, String> {
+        OPEX_BUSY.with(|b| {
+            if *b.borrow() {
+                return Err("Оплата уже выполняется".to_string());
+            }
+            *b.borrow_mut() = true;
+            Ok(OpexGuard)
+        })
+    }
+}
+impl Drop for OpexGuard {
+    fn drop(&mut self) {
+        OPEX_BUSY.with(|b| *b.borrow_mut() = false);
+    }
+}
+
+/// Оплатить расход со счёта «Операционные расходы» (например, обмен на циклы).
+/// Только владелец; каждая оплата попадает в публичный журнал.
+#[update(guard = "require_owner")]
+async fn owner_opex_pay(to: Account, amount_e8s: u64, purpose: String) -> Result<OpexSpend, String> {
+    let purpose = purpose.trim().to_string();
+    if purpose.is_empty() || purpose.chars().count() > 200 {
+        return Err("Укажите назначение платежа (до 200 символов)".into());
+    }
+    if amount_e8s == 0 {
+        return Err("Сумма должна быть больше нуля".into());
+    }
+    if to.owner == ic_cdk::api::canister_self() && to.subaccount.is_none() {
+        return Err("Перевод на счёт выпуска сжёг бы токены".into());
+    }
+    let _busy = OpexGuard::new()?;
+    let ledger = ledger_id().ok_or("Леджер не настроен")?;
+    let caller = msg_caller();
+    let now = time();
+    let arg = TransferArg {
+        from_subaccount: Some(OPEX_SUBACCOUNT),
+        to,
+        amount: Nat::from(amount_e8s),
+        fee: None,
+        memo: None,
+        created_at_time: Some(now),
+    };
+    let block = Call::unbounded_wait(ledger, "icrc1_transfer")
+        .with_arg(arg)
+        .await
+        .map_err(|e| format!("Леджер недоступен: {e:?}"))?
+        .candid::<Result<Nat, TransferError>>()
+        .map_err(|e| format!("Ответ леджера не разобран, проверьте журнал леджера: {e:?}"))?
+        .map_err(|e| format!("Леджер отклонил платёж: {e:?}"))?;
+    let id = OPEX_JOURNAL.with(|j| j.borrow().last_key_value().map(|(k, _)| k + 1).unwrap_or(0));
+    let entry = OpexSpend {
+        id,
+        at: now,
+        to_owner: to.owner,
+        to_subaccount: to.subaccount.map(|s| s.to_vec()),
+        amount_e8s,
+        purpose,
+        block_index: u64::try_from(block.0).unwrap_or(u64::MAX),
+        by: caller,
+    };
+    OPEX_JOURNAL.with(|j| j.borrow_mut().insert(id, entry.clone()));
+    Ok(entry)
 }
 
 // ───────────────────────────── Регулятор ─────────────────────────────

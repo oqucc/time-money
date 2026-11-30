@@ -36,7 +36,7 @@ fi
 
 id_of() { icp canister status "$1" -e "$ENV" --id-only 2>/dev/null || true; }
 
-for c in time_core ledger frontend; do
+for c in time_core ledger game_pineapple frontend; do
   if [[ -z "$(id_of "$c")" ]]; then
     echo "→ Создаю канистру $c"
     icp canister create "$c" -e "$ENV" -q "${ICP[@]}"

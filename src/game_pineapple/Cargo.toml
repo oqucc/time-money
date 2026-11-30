@@ -1,0 +1,19 @@
+[package]
+name = "game_pineapple"
+version = "0.1.0"
+edition = "2021"
+description = "ВРЕМЯ ДЕНЬГИ — игра «Ананас» (OFC Pineapple) на двоих со ставками в TIME"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ofc = { path = "../ofc" }
+candid = { workspace = true }
+ic-cdk = { workspace = true }
+ic-cdk-timers = { workspace = true }
+ic-stable-structures = { workspace = true }
+icrc-ledger-types = { workspace = true }
+serde = { workspace = true }
+ciborium = { workspace = true }
+sha2 = { version = "0.10", default-features = false }

@@ -277,6 +277,32 @@ pub struct FxResult {
     pub error: Option<String>,
 }
 
+/// Субсчёт ядра «Операционные расходы» в банке времени. Туда игры пересылают
+/// плату за работу канистр; оттуда владелец оплачивает расходы. Это обычный счёт
+/// леджера (не minting account: у того субсчёт пустой), переводы с него — не выпуск.
+pub const OPEX_SUBACCOUNT: [u8; 32] = {
+    let mut s = [0u8; 32];
+    s[0] = b'O';
+    s[1] = b'P';
+    s[2] = b'E';
+    s[3] = b'X';
+    s
+};
+
+/// Запись журнала расходов из «Операционных расходов».
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct OpexSpend {
+    pub id: u64,
+    pub at: u64,
+    pub to_owner: Principal,
+    pub to_subaccount: Option<Vec<u8>>,
+    pub amount_e8s: u64,
+    pub purpose: String,
+    pub block_index: u64,
+    pub by: Principal,
+}
+cbor_storable!(OpexSpend);
+
 // ───────────────────────────── Ответы API ─────────────────────────────
 
 #[derive(CandidType, Deserialize, Clone, Debug)]

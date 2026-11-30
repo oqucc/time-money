@@ -1,0 +1,187 @@
+type BoardView = record { top : blob; middle : blob; bottom : blob };
+type DayStats = record {
+  day : nat64;
+  fees_e8s : nat64;
+  hands : nat64;
+  // Баланс циклов канистры в начале дня (для расчёта расхода).
+  cycles_at_start : nat;
+};
+// Запись о сдаче карт: проверяется после раздачи.
+type DealRecord = record {
+  cards : blob;
+  seat : nat8;
+  seed : blob;
+  // Сколько карт уже было сдано в раздаче к этому моменту (по порядку записей).
+  dealt_before : nat32;
+};
+type Forward = record {
+  at : nat64;
+  block_index : nat64;
+  amount_e8s : nat64;
+  ledger_fee_e8s : nat64;
+};
+type GameStats = record {
+  cycles_balance : nat;
+  forwards : vec Forward;
+  core : opt principal;
+  days : vec DayStats;
+  tables_active : nat64;
+  server_time_ns : nat64;
+  players : nat64;
+  settings : Settings;
+  balances_e8s : nat64;
+  totals : Totals;
+  ledger : opt principal;
+  stacks_e8s : nat64;
+};
+// Завершённая раздача — публична, с семенами для проверки.
+type HandRecord = record {
+  id : nat64;
+  fouls : vec bool;
+  // Сколько TIME перешло к месту 0 (отрицательно — от него), e8s.
+  transfer_e8s : int64;
+  table_id : nat64;
+  boards : vec BoardView;
+  fee_per_player_e8s : nat64;
+  // Итог по рядам для места 0 (верх, середина, низ).
+  lines : vec int32;
+  scoop : int32;
+  players : vec principal;
+  stake_e8s : nat64;
+  discards : vec blob;
+  royalties : vec vec int32;
+  deals : vec DealRecord;
+  // Фэнтезиленд в следующей раздаче.
+  fantasy_next : vec bool;
+  // Очки в пользу места 0.
+  points : int32;
+  fantasy : vec bool;
+  finished_at : nat64;
+};
+type InitArgs = record {
+  owner : opt principal;
+  core : opt principal;
+  ledger : opt principal;
+};
+type LobbyView = record {
+  verified : opt bool;
+  table_id : opt nat64;
+  settings : Settings;
+  tables_playing : nat64;
+  balance_e8s : nat64;
+  waiting : vec record { nat64; nat64 };
+};
+type Placement = record { row : RowArg; card : nat8 };
+type Result = variant { Ok : TableView; Err : text };
+type Result_1 = variant { Ok : nat64; Err : text };
+type Result_2 = variant { Ok; Err : text };
+type Result_3 = variant { Ok : Forward; Err : text };
+type RowArg = variant { Top; Middle; Bottom };
+type SeatView = record {
+  pending_count : nat32;
+  street : nat8;
+  leaving : bool;
+  // Мои текущие карты на руке (у соперника — только их число).
+  pending : blob;
+  player : principal;
+  bank_ns : nat64;
+  missed : nat32;
+  to_act : bool;
+  deadline_ns : opt nat64;
+  cards_placed : nat32;
+  my_discards : blob;
+  // Видимая раскладка (у соперника в фэнтезиленде скрыта до конца раздачи).
+  board : BoardView;
+  is_me : bool;
+  stack_e8s : nat64;
+  board_hidden : bool;
+  fantasy_next : bool;
+  fantasy : bool;
+};
+type Settings = record {
+  // Запас времени на раздачу, сек.
+  time_bank_secs : nat64;
+  // Ниже этого стека (в очках) — автодокупка до бай-ина или выход из-за стола.
+  min_stack_points : nat64;
+  // Время на обычный ход и на раскладку фэнтезиленда, сек.
+  move_secs : nat64;
+  fantasy_move_secs : nat64;
+  // Плата за раздачу с каждого игрока, e8s (только на работу канистры).
+  fee_per_player_e8s : nat64;
+  // Пропущенных ходов подряд, после которых игрок встаёт из-за стола.
+  max_missed : nat32;
+  // Бай-ин в очках.
+  buyin_points : nat64;
+  // Пауза между раздачами, сек.
+  between_hands_secs : nat64;
+  // Комиссия леджера TIME за перевод, e8s.
+  ledger_fee_e8s : nat64;
+  // Пересылать плату в «Операционные расходы», когда накопилось не меньше, e8s.
+  forward_min_e8s : nat64;
+  // Играть могут только подтверждённые люди.
+  require_verified : bool;
+  // Цены очка для столов, e8s (0,01 / 0,1 / 1 TIME).
+  stakes_e8s : vec nat64;
+  // Приём новых игр остановлен (текущие доигрываются).
+  paused : bool;
+};
+type TableView = record {
+  id : nat64;
+  status : text;
+  my_seat : opt nat8;
+  private_code : opt text;
+  discard_now : nat32;
+  hand_id : opt nat64;
+  next_hand_at : opt nat64;
+  fee_per_player_e8s : nat64;
+  buyin_points : nat64;
+  seats : vec opt SeatView;
+  server_time_ns : nat64;
+  stake_e8s : nat64;
+  last_hand : opt HandRecord;
+  button : nat8;
+};
+type Totals = record {
+  next_table_id : nat64;
+  fees_collected_e8s : nat64;
+  hands : nat64;
+  forwards : nat64;
+  withdrawals_e8s : nat64;
+  next_hand_id : nat64;
+  // Выводы с неизвестным исходом — требуют сверки.
+  unresolved_e8s : nat64;
+  // Накоплено и ещё не переслано в «Операционные расходы».
+  fees_pending_e8s : nat64;
+  fees_forwarded_e8s : nat64;
+  deposits_e8s : nat64;
+  // Комиссии леджера за пересылки (оплачены из собранной платы).
+  forward_ledger_fees_e8s : nat64;
+};
+service : (opt InitArgs) -> {
+  // Закрытый стол: код приглашения для друга.
+  create_private : (nat64) -> (Result);
+  // Забрать `amount_e8s` с кошелька игрока на игровой баланс. Перед этим кошелёк
+  // должен разрешить игре списание (`icrc2_approve` на сумму + комиссия леджера).
+  deposit : (nat64) -> (Result_1);
+  // Статистика для «Банка времени → Операционные расходы».
+  get_game_stats : () -> (GameStats) query;
+  // Завершённая раздача — публично, с семенами для проверки.
+  get_hand : (nat64) -> (opt HandRecord) query;
+  get_lobby : () -> (LobbyView) query;
+  get_my_hands : (nat64, nat64) -> (vec HandRecord) query;
+  // Мой стол (или ничего, если я не за столом).
+  get_my_table : () -> (opt TableView) query;
+  is_owner : () -> (bool) query;
+  join_private : (text) -> (Result);
+  // Найти соперника по ставке: сесть за ждущий стол или открыть свой.
+  join_queue : (nat64) -> (Result);
+  // Встать из-за стола. Во время раздачи — после её окончания.
+  leave_table : () -> (Result_2);
+  owner_forward_fees : () -> (Result_3);
+  owner_set_settings : (Settings) -> (Result_2);
+  // Ход: разложить карты с руки по рядам, лишнюю — в сброс.
+  play : (vec Placement, blob) -> (Result);
+  // Вывести `amount_e8s` с игрового баланса в кошелёк. Комиссия леджера
+  // удерживается из суммы: на кошелёк придёт `amount_e8s − комиссия`.
+  withdraw : (nat64) -> (Result_1);
+}

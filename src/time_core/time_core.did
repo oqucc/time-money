@@ -1,3 +1,6 @@
+// [Account](https://github.com/dfinity/ICRC-1/blob/main/standards/ICRC-3/README.md#value)
+// representation of ledgers supporting the ICRC-1 standard.
+type Account = record { owner : principal; subaccount : opt blob };
 type ClaimOk = record { block_index : nat; amount_e8s : nat64 };
 type Country = record {
   // SHA-256 файла отчёта (hex) — чтобы любой мог сверить источник.
@@ -76,6 +79,17 @@ type MeView = record {
   registered_at : opt nat64;
   registered : bool;
 };
+// Запись журнала расходов из «Операционных расходов».
+type OpexSpend = record {
+  at : nat64;
+  by : principal;
+  id : nat64;
+  block_index : nat64;
+  to_owner : principal;
+  to_subaccount : opt blob;
+  amount_e8s : nat64;
+  purpose : text;
+};
 type OracleView = record {
   // Сколько дней реально учтено в средней (прогрев до `sma_days`).
   sma_days_counted : nat32;
@@ -137,7 +151,8 @@ type Result_1 = variant { Ok : TickReport; Err : text };
 type Result_2 = variant { Ok; Err : text };
 type Result_3 = variant { Ok : ClaimOk; Err : text };
 type Result_4 = variant { Ok : CountryView; Err : text };
-type Result_5 = variant { Ok : MeView; Err : text };
+type Result_5 = variant { Ok : OpexSpend; Err : text };
+type Result_6 = variant { Ok : MeView; Err : text };
 type Role = record { is_admin : bool; is_owner : bool };
 type StatsView = record {
   minted_e8s : nat64;
@@ -189,8 +204,13 @@ service : (opt InitArgs) -> {
   get_fx_rates : () -> (vec FxRate) query;
   get_k_history : (nat32) -> (vec KPoint) query;
   get_me : () -> (MeView) query;
+  // Счёт «Операционные расходы» в леджере TIME.
+  get_opex_account : () -> (Account) query;
+  get_opex_journal : (nat64, nat64) -> (vec OpexSpend) query;
   get_oracle : () -> (OracleView) query;
   get_stats : () -> (StatsView) query;
+  // Подтверждён ли человек — для игр и других модулей (без персональных данных).
+  is_verified : (principal) -> (bool) query;
   list_admins : () -> (vec principal) query;
   my_role : () -> (Role) query;
   oracle_remove_country : (text) -> (Result_2);
@@ -198,11 +218,14 @@ service : (opt InitArgs) -> {
   // Скачок больше `max_basket_jump_ppm` отклоняется без `force` — защита от опечаток.
   oracle_upsert_country : (CountryInput, bool) -> (Result_4);
   owner_add_admin : (principal) -> (Result_2);
+  // Оплатить расход со счёта «Операционные расходы» (например, обмен на циклы).
+  // Только владелец; каждая оплата попадает в публичный журнал.
+  owner_opex_pay : (Account, nat64, text) -> (Result_5);
   owner_remove_admin : (principal) -> (Result_2);
   owner_set_params : (Params) -> (Result_2);
   // Сменить канистру курсов (на случай миграции XRC; в тестах — заглушка).
   owner_set_xrc : (opt principal) -> (Result_2);
-  register : () -> (Result_5);
+  register : () -> (Result_6);
   // Точка подключения World ID. В прототипе отключена: проверка zk-доказательства
   // в канистре — отдельный этап (раздел 5.3 ж документа архитектуры).
   verify_world_id : (text) -> (Result_2);
