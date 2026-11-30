@@ -108,6 +108,38 @@ export function Bank({ identity, data, refresh }: Props) {
         </section>
       </div>
 
+      <section className="admin-block" aria-labelledby="b-growth">
+        <h2 id="b-growth" className="section-title">
+          {L("Накопления и пожертвования", "Savings and donations")}
+        </h2>
+        <dl className="params">
+          <div>
+            <dt>{L("Во вкладах, ещё вернётся", "In savings, still to return")}</dt>
+            <dd>{timeString(data.stats.savings_outstanding_e8s, lang, 4)} TIME</dd>
+          </div>
+          <div>
+            <dt>{L("Вложено всего (ушло с рынка)", "Saved in total (taken off the market)")}</dt>
+            <dd>{timeString(data.stats.savings_principal_e8s, lang, 4)} TIME</dd>
+          </div>
+          <div>
+            <dt>{L("Бонусы из банка", "Bonuses from the bank")}</dt>
+            <dd>{timeString(data.stats.savings_bonus_e8s, lang, 4)} TIME</dd>
+          </div>
+          <div>
+            <dt>{L("Вкладов открыто", "Savings opened")}</dt>
+            <dd>{data.stats.savings_opened.toString()}</dd>
+          </div>
+          <div>
+            <dt>{L("Подарено банку", "Donated to the bank")}</dt>
+            <dd>{timeString(data.stats.donated_e8s, lang, 4)} TIME</dd>
+          </div>
+          <div>
+            <dt>{L("Дарят сейчас", "Donating now")}</dt>
+            <dd>{data.stats.donors.toString()}</dd>
+          </div>
+        </dl>
+      </section>
+
       {game && (
         <section className="admin-block" aria-labelledby="b-income">
           <h2 id="b-income" className="section-title">

@@ -1957,7 +1957,8 @@ button.ofc-row-cards:hover {
 
 /* ───────────── Перевод времени ───────────── */
 
-.transfer-panel {
+.transfer-panel,
+.grow-panel {
   display: grid;
   gap: 18px;
   align-content: start;
@@ -1966,8 +1967,133 @@ button.ofc-row-cards:hover {
   background: var(--surface);
 }
 
-.transfer-panel .section-title {
+.transfer-panel .section-title,
+.grow-panel .section-title {
   margin: 0;
+}
+
+.grow-panel > p {
+  margin: 0;
+}
+
+.grow-panel > .btn {
+  justify-self: start;
+}
+
+/* Сроки «Накопления»: срок крупно, бонус при текущей цене — латунью */
+
+.terms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.terms legend {
+  margin-bottom: 8px;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.term {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--bg-deep);
+  cursor: pointer;
+}
+
+.term input {
+  position: absolute;
+  opacity: 0;
+}
+
+.term.is-on {
+  box-shadow: inset 0 0 0 2px var(--brass);
+}
+
+.term:focus-within {
+  outline: 2px solid var(--brass-hi);
+  outline-offset: 2px;
+}
+
+.term-years {
+  font: 600 15px/1.2 var(--display);
+}
+
+.term-bonus {
+  font-size: 13px;
+  color: var(--brass-hi);
+}
+
+.sv-preview,
+.dn-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.sv-preview dt,
+.dn-stats dt {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.sv-preview dd,
+.dn-stats dd {
+  margin: 2px 0 0;
+  font: 600 16px/1.3 var(--display);
+}
+
+.sv-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.sv-item {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg-deep);
+}
+
+.sv-row {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+
+.sv-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(241, 232, 214, 0.12);
+  overflow: hidden;
+}
+
+.sv-bar span {
+  display: block;
+  height: 100%;
+  background: var(--brass);
+}
+
+.dn-pct {
+  color: var(--brass-hi);
+}
+
+.grow-panel input[type="range"] {
+  width: 100%;
+  accent-color: var(--brass);
 }
 
 .my-address {

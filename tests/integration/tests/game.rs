@@ -247,12 +247,12 @@ fn full_game_fee_goes_to_time_bank() {
     let env = setup();
     env.human(alice(), "h-a", 10);
     env.human(bob(), "h-b", 10);
-    assert_eq!(env.wallet(alice()), 10 * TIME);
+    assert_eq!(env.wallet(alice()), 8 * TIME, "10 часов при скорости 0,8");
 
     // Пополнение: кошелёк −(5 + две комиссии леджера: разрешение и списание), игровой баланс +5.
     assert_eq!(env.deposit(alice(), 5 * TIME).unwrap(), 5 * TIME);
     assert_eq!(env.deposit(bob(), 5 * TIME).unwrap(), 5 * TIME);
-    assert_eq!(env.wallet(alice()), 5 * TIME - 2 * FEE);
+    assert_eq!(env.wallet(alice()), 3 * TIME - 2 * FEE);
     env.assert_money_invariant();
 
     // Очередь: Алиса ждёт, Боб садится — раздача начинается сразу.

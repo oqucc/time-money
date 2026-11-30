@@ -23,6 +23,7 @@ use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemor
 use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap, StableCell};
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::{Memo, TransferArg, TransferError};
+use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use math::*;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -31,7 +32,7 @@ use types::*;
 
 type Memory = VirtualMemory<DefaultMemoryImpl>;
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const MAX_COUNTRIES: u64 = 32;
 const MAX_ADMINS: usize = 10;
 const HISTORY_RESPONSE_DAYS: u64 = 120;
@@ -256,17 +257,57 @@ fn push_segment(now: u64, new_k: u64) {
     SEGMENTS.with(|s| s.borrow_mut().insert(now, next.into()));
 }
 
-/// Учесть начисление пользователя до `now` (с учётом лимита до верификации).
-/// Возвращает долю казны за учтённый период.
-fn settle(user: &mut User, now: u64, cap_ns: u64) -> u64 {
+/// Итог учёта начисления пользователя: что изменить в общих счётчиках.
+#[derive(Default)]
+struct Settled {
+    /// В казну: доля банка в генезисе + пожертвования.
+    treasury: u64,
+    /// Из них пожертвовано человеком.
+    donated: u64,
+    /// Выплачено из «Накоплений».
+    dripped: u64,
+}
+
+fn ppm_of(v: u64, ppm: u64) -> u64 {
+    (v as u128 * ppm as u128 / PPM as u128) as u64
+}
+
+/// Учесть начисление пользователя до `now`: генезис (с лимитом до верификации)
+/// и выплаты «Накоплений»; доля пожертвования уходит в казну.
+/// Изменяет только `user`; общие счётчики меняет `commit`.
+fn settle(user: &mut User, now: u64, cap_ns: u64) -> Settled {
+    let mut out = Settled::default();
     let end = accrual_window_end(now, user.registered_at, user.verified_at.is_some(), cap_ns);
-    if end <= user.settled_until {
-        return 0;
+    let mut incoming = 0u64;
+    if end > user.settled_until {
+        let (du, dt) = accrual_between(user.settled_until, end);
+        incoming += du;
+        out.treasury += dt;
+        user.settled_until = end;
     }
-    let (du, dt) = accrual_between(user.settled_until, end);
-    user.pending_e8s = user.pending_e8s.saturating_add(du);
-    user.settled_until = end;
-    dt
+    for sv in user.savings.iter_mut() {
+        let owed = sv.owed_at(now);
+        let d = owed.saturating_sub(sv.paid_e8s);
+        sv.paid_e8s = owed.max(sv.paid_e8s);
+        out.dripped += d;
+    }
+    user.savings.retain(|sv| sv.paid_e8s < sv.total());
+    incoming += out.dripped;
+    let donated = ppm_of(incoming, user.donation_ppm);
+    user.pending_e8s = user.pending_e8s.saturating_add(incoming - donated);
+    user.donated_e8s = user.donated_e8s.saturating_add(donated);
+    out.treasury += donated;
+    out.donated = donated;
+    out
+}
+
+/// Применить итог учёта к общим счётчикам (только для сохраняемого учёта).
+fn commit(s: &Settled) {
+    update_totals(|t| {
+        t.treasury_e8s = t.treasury_e8s.saturating_add(s.treasury);
+        t.donated_e8s = t.donated_e8s.saturating_add(s.donated);
+        t.savings_outstanding_e8s = t.savings_outstanding_e8s.saturating_sub(s.dripped);
+    });
 }
 
 // ───────────────────────────── Жизненный цикл ─────────────────────────────
@@ -305,7 +346,7 @@ fn init(args: Option<InitArgs>) {
     let now = time();
     SEGMENTS.with(|s| {
         if s.borrow().is_empty() {
-            s.borrow_mut().insert(now, Segment { start_ns: now, a_start: 0, t_start: 0, k_ppm: PPM });
+            s.borrow_mut().insert(now, Segment { start_ns: now, a_start: 0, t_start: 0, k_ppm: params().k_max_ppm });
         }
     });
     start_timer();
@@ -351,6 +392,18 @@ fn migrate() {
             c.params.max_basket_jump_ppm = PPM;
         });
     }
+    if from < 3 {
+        // 30.11.2026, решение основателя: потолок скорости «на руки» 0,8 (20% — банку
+        // времени), «Накопление» с таблицей бонусов. Скорость выше потолка — сразу вниз.
+        update_config(|c| {
+            c.params.k_max_ppm = 800_000;
+            c.params.savings_terms = default_savings_terms();
+        });
+        let k = current_segment().k_ppm;
+        if k > 800_000 {
+            push_segment(time(), 800_000);
+        }
+    }
     update_config(|c| c.schema_version = SCHEMA_VERSION);
 }
 
@@ -384,6 +437,9 @@ fn register() -> Result<MeView, String> {
                 pending_e8s: 0,
                 claimed_e8s: 0,
                 claims: 0,
+                donation_ppm: 0,
+                donated_e8s: 0,
+                savings: vec![],
             },
         );
         update_totals(|t| t.users += 1);
@@ -409,10 +465,21 @@ fn me_view(p: Principal, now: u64) -> MeView {
             rate_e8s_per_hour: 0,
             accrual_stops_at: None,
             server_time_ns: now,
+            donation_ppm: 0,
+            donated_e8s: 0,
+            savings: vec![],
+            savings_rate_e8s_per_hour: 0,
         },
         Some(mut u) => {
             let verified = u.verified_at.is_some();
             settle(&mut u, now, cap); // только для расчёта, не сохраняется
+            let savings: Vec<SavingView> = u
+                .savings
+                .iter()
+                .map(|sv| SavingView { saving: sv.clone(), rate_e8s_per_hour: saving_rate(sv) })
+                .collect();
+            let savings_rate: u64 = savings.iter().map(|v| v.rate_e8s_per_hour).sum();
+            let genesis_rate = if verified || u.registered_at.saturating_add(cap) > now { k * E8S_PER_TIME / PPM } else { 0 };
             let stops_at = (!verified).then(|| u.registered_at.saturating_add(cap));
             let active = verified || stops_at.is_some_and(|s| now < s);
             MeView {
@@ -426,9 +493,14 @@ fn me_view(p: Principal, now: u64) -> MeView {
                 claimable_e8s: if verified { u.pending_e8s } else { 0 },
                 claimed_e8s: u.claimed_e8s,
                 claims: u.claims,
-                rate_e8s_per_hour: if active { k * E8S_PER_TIME / PPM } else { 0 },
+                // Чистая скорость: генезис + «Накопления», минус пожертвование.
+                rate_e8s_per_hour: if active { ppm_of(genesis_rate + savings_rate, PPM - u.donation_ppm) } else { 0 },
                 accrual_stops_at: stops_at,
                 server_time_ns: now,
+                donation_ppm: u.donation_ppm,
+                donated_e8s: u.donated_e8s,
+                savings,
+                savings_rate_e8s_per_hour: savings_rate,
             }
         }
     }
@@ -457,11 +529,11 @@ async fn claim() -> Result<ClaimOk, String> {
     if user.verified_at.is_none() {
         return Err("Накопленное время разблокируется после верификации".into());
     }
-    let treasury = settle(&mut user, now, cap);
+    let settled = settle(&mut user, now, cap);
+    commit(&settled);
     let amount = user.pending_e8s;
     if amount == 0 {
         put_user(caller, user);
-        update_totals(|t| t.treasury_e8s = t.treasury_e8s.saturating_add(treasury));
         return Err("Пока нечего получать".into());
     }
     user.pending_e8s = 0;
@@ -469,7 +541,6 @@ async fn claim() -> Result<ClaimOk, String> {
     let seq = {
         let mut seq = 0;
         update_totals(|t| {
-            t.treasury_e8s = t.treasury_e8s.saturating_add(treasury);
             t.in_flight_e8s = t.in_flight_e8s.saturating_add(amount);
             t.claim_seq += 1;
             seq = t.claim_seq;
@@ -536,7 +607,193 @@ fn unreachable_user(now: u64) -> User {
         pending_e8s: 0,
         claimed_e8s: 0,
         claims: 0,
+        donation_ppm: 0,
+        donated_e8s: 0,
+        savings: vec![],
     }
+}
+
+// ───────────────────────────── Накопление и пожертвования ─────────────────────────────
+
+/// Год «Накопления» — 365 суток (8 760 часов), как в расчётах документа.
+const NS_PER_YEAR: u64 = 365 * NS_PER_DAY;
+const MAX_SAVINGS: usize = 16;
+const MIN_SAVING_E8S: u64 = 1_000_000; // 0,01 TIME
+
+fn saving_rate(sv: &Saving) -> u64 {
+    let dur = sv.end.saturating_sub(sv.start).max(1) as u128;
+    (sv.total() as u128 * NS_PER_HOUR as u128 / dur) as u64
+}
+
+/// Бонус к сумме: по таблице сроков и текущей скорости генезиса, затем пределы:
+/// (1) бонусы всех «Накоплений» человека вместе не быстрее его доли банка при
+///     потолке скорости (1 − k_max) — так выпуск никогда не превышает 1 TIME в час
+///     на человека; (2) бонус резервируется из казны и не больше её.
+fn saving_quote(user: &User, amount: u64, years: u8, now: u64) -> Result<SavingPreview, String> {
+    let p = params();
+    let term = p.savings_terms.iter().find(|t| t.years == years).ok_or("Такого срока нет")?;
+    if amount < MIN_SAVING_E8S {
+        return Err("Сумма — не меньше 0,01 TIME".into());
+    }
+    let k = current_segment().k_ppm;
+    let nominal = (amount as u128 * term.share_ppm as u128 * (PPM - k.min(PPM)) as u128 / (PPM as u128 * PPM as u128)) as u64;
+    let dur = years as u64 * NS_PER_YEAR;
+    let cap_rate = (PPM - p.k_max_ppm.min(PPM)) as u128 * E8S_PER_TIME as u128 / PPM as u128; // e8s/час
+    let used_rate: u128 = user
+        .savings
+        .iter()
+        .filter(|sv| sv.end > now)
+        .map(|sv| sv.bonus_e8s as u128 * NS_PER_HOUR as u128 / sv.end.saturating_sub(sv.start).max(1) as u128)
+        .sum();
+    let by_cap = (cap_rate.saturating_sub(used_rate) * dur as u128 / NS_PER_HOUR as u128) as u64;
+    let treasury = totals().treasury_e8s;
+    let mut bonus = nominal;
+    let mut limited_by = None;
+    if bonus > by_cap {
+        bonus = by_cap;
+        limited_by = Some("Бонус ограничен вашей личной долей банка времени".to_string());
+    }
+    if bonus > treasury {
+        bonus = treasury;
+        limited_by = Some("Бонус ограничен текущим резервом банка времени".to_string());
+    }
+    let total = amount + bonus;
+    Ok(SavingPreview {
+        years,
+        amount_e8s: amount,
+        bonus_nominal_e8s: nominal,
+        bonus_e8s: bonus,
+        total_e8s: total,
+        rate_e8s_per_hour: (total as u128 * NS_PER_HOUR as u128 / dur as u128) as u64,
+        ends_at: now + dur,
+        limited_by,
+    })
+}
+
+/// Рассчитать «Накопление» без вложения: бонус, сумма, прибавка к скорости.
+#[query]
+fn preview_saving(amount_e8s: u64, years: u8) -> Result<SavingPreview, String> {
+    let caller = msg_caller();
+    let now = time();
+    let mut user = get_user(caller).ok_or("Сначала зарегистрируйтесь")?;
+    let cap = params().preverify_cap_secs * NS_PER_SEC;
+    settle(&mut user, now, cap);
+    saving_quote(&user, amount_e8s, years, now)
+}
+
+/// «Накопление»: вложить TIME из кошелька на срок. Сумма сжигается (уходит с рынка),
+/// бонус резервируется из казны; вместе они выплачиваются равномерно за срок через
+/// обычное «Получить накопленное». Досрочного выхода нет.
+/// Перед вызовом кошелёк разрешает ядру списание суммы (`icrc2_approve`).
+#[update(guard = "require_authenticated")]
+async fn open_saving(amount_e8s: u64, years: u8) -> Result<SavingView, String> {
+    let caller = msg_caller();
+    let _guard = CallerGuard::new(caller)?;
+    let ledger = ledger_id().ok_or("Леджер не настроен")?;
+    let user = get_user(caller).ok_or("Сначала зарегистрируйтесь")?;
+    if user.verified_at.is_none() {
+        return Err("«Накопление» доступно после подтверждения".into());
+    }
+    if user.savings.len() >= MAX_SAVINGS {
+        return Err(format!("Не больше {MAX_SAVINGS} действующих «Накоплений»"));
+    }
+    saving_quote(&user, amount_e8s, years, time())?; // проверить срок и сумму до сжигания
+
+    // Сжигание: перевод с кошелька человека на счёт выпуска (minting account).
+    let arg = TransferFromArgs {
+        spender_subaccount: None,
+        from: Account { owner: caller, subaccount: None },
+        to: Account { owner: ic_cdk::api::canister_self(), subaccount: None },
+        amount: Nat::from(amount_e8s),
+        fee: None,
+        memo: None,
+        created_at_time: Some(time()),
+    };
+    let response = Call::unbounded_wait(ledger, "icrc2_transfer_from").with_arg(arg).await;
+    // ── callback: никаких trap ниже этой строки ──
+    let burned = match response {
+        Err(e) => return Err(format!("Леджер недоступен: {e:?}")),
+        Ok(r) => match r.candid::<Result<Nat, TransferFromError>>() {
+            Ok(Ok(_)) => amount_e8s,
+            Ok(Err(TransferFromError::InsufficientAllowance { .. })) => {
+                return Err("Кошелёк не разрешил списание этой суммы".into())
+            }
+            Ok(Err(TransferFromError::InsufficientFunds { .. })) => return Err("В кошельке недостаточно TIME".into()),
+            Ok(Err(e)) => return Err(format!("Леджер отклонил вложение: {e:?}")),
+            Err(e) => {
+                update_totals(|t| t.unresolved_e8s = t.unresolved_e8s.saturating_add(amount_e8s));
+                return Err(format!("Исход вложения неизвестен, требуется сверка: {e:?}"));
+            }
+        },
+    };
+
+    let now = time();
+    let cap = params().preverify_cap_secs * NS_PER_SEC;
+    let mut user = get_user(caller).unwrap_or_else(|| unreachable_user(now));
+    let settled = settle(&mut user, now, cap);
+    commit(&settled);
+    // Сумма уже сожжена: даже если расчёт бонуса не удался — вложение без бонуса.
+    let quote = saving_quote(&user, burned, years, now).unwrap_or(SavingPreview {
+        years,
+        amount_e8s: burned,
+        bonus_nominal_e8s: 0,
+        bonus_e8s: 0,
+        total_e8s: burned,
+        rate_e8s_per_hour: 0,
+        ends_at: now + years.max(1) as u64 * NS_PER_YEAR,
+        limited_by: None,
+    });
+    let mut id = 0;
+    update_totals(|t| {
+        t.treasury_e8s = t.treasury_e8s.saturating_sub(quote.bonus_e8s);
+        t.savings_outstanding_e8s = t.savings_outstanding_e8s.saturating_add(quote.total_e8s);
+        t.savings_principal_e8s = t.savings_principal_e8s.saturating_add(burned);
+        t.savings_bonus_e8s = t.savings_bonus_e8s.saturating_add(quote.bonus_e8s);
+        id = t.savings_opened;
+        t.savings_opened += 1;
+    });
+    let sv = Saving {
+        id,
+        years,
+        principal_e8s: burned,
+        bonus_e8s: quote.bonus_e8s,
+        start: now,
+        end: quote.ends_at,
+        paid_e8s: 0,
+    };
+    user.savings.push(sv.clone());
+    put_user(caller, user);
+    Ok(SavingView { rate_e8s_per_hour: saving_rate(&sv), saving: sv })
+}
+
+/// Пожертвования: какая доля поступающего времени (генезис + «Накопления») уходит
+/// в банк времени. Подаренное копится в счётчике человека — основа силы голоса.
+#[update(guard = "require_authenticated")]
+fn set_donation(ppm: u64) -> Result<MeView, String> {
+    let caller = msg_caller();
+    if ppm > PPM {
+        return Err("Доля пожертвования — от 0 до 100%".into());
+    }
+    let mut user = get_user(caller).ok_or("Сначала зарегистрируйтесь")?;
+    if user.verified_at.is_none() {
+        return Err("Пожертвования доступны после подтверждения".into());
+    }
+    let now = time();
+    let cap = params().preverify_cap_secs * NS_PER_SEC;
+    // Всё до этого часа — по старой доле.
+    let settled = settle(&mut user, now, cap);
+    commit(&settled);
+    let was = user.donation_ppm;
+    user.donation_ppm = ppm;
+    put_user(caller, user);
+    update_totals(|t| {
+        if was == 0 && ppm > 0 {
+            t.donors += 1;
+        } else if was > 0 && ppm == 0 {
+            t.donors = t.donors.saturating_sub(1);
+        }
+    });
+    Ok(me_view(caller, now))
 }
 
 // ───────────────────────────── Верификация ─────────────────────────────
@@ -560,16 +817,14 @@ fn verify_internal(p: Principal, provider: &str, nullifier: &str, now: u64) -> R
     }
     let cap = params().preverify_cap_secs * NS_PER_SEC;
     // Учесть накопленное до верификации (не дольше лимита), остаток окна сгорает.
-    let treasury = settle(&mut user, now, cap);
+    let settled = settle(&mut user, now, cap);
+    commit(&settled);
     user.settled_until = now;
     user.verified_at = Some(now);
     user.provider = Some(provider.to_string());
     put_user(p, user);
     NULLIFIERS.with(|n| n.borrow_mut().insert(key, StoredPrincipal(p)));
-    update_totals(|t| {
-        t.verified += 1;
-        t.treasury_e8s = t.treasury_e8s.saturating_add(treasury);
-    });
+    update_totals(|t| t.verified += 1);
     Ok(())
 }
 
@@ -596,14 +851,12 @@ fn admin_revoke_verification(p: Principal) -> Result<(), String> {
         return Err("Не верифицирован".into());
     }
     let cap = params().preverify_cap_secs * NS_PER_SEC;
-    let treasury = settle(&mut user, now, cap);
+    let settled = settle(&mut user, now, cap);
+    commit(&settled);
     user.verified_at = None;
     user.settled_until = now;
     put_user(p, user);
-    update_totals(|t| {
-        t.verified = t.verified.saturating_sub(1);
-        t.treasury_e8s = t.treasury_e8s.saturating_add(treasury);
-    });
+    update_totals(|t| t.verified = t.verified.saturating_sub(1));
     // Nullifier остаётся сожжённым.
     Ok(())
 }
@@ -1097,6 +1350,12 @@ fn get_stats() -> StatsView {
         params: params(),
         ledger: ledger_id(),
         server_time_ns: time(),
+        savings_outstanding_e8s: t.savings_outstanding_e8s,
+        savings_principal_e8s: t.savings_principal_e8s,
+        savings_bonus_e8s: t.savings_bonus_e8s,
+        savings_opened: t.savings_opened,
+        donated_e8s: t.donated_e8s,
+        donors: t.donors,
     }
 }
 
@@ -1157,6 +1416,13 @@ fn validate_params(p: &Params) -> Result<(), String> {
     }
     if p.min_countries == 0 || p.min_countries as u64 > MAX_COUNTRIES {
         return Err("Минимум стран: 1–32".into());
+    }
+    let t = &p.savings_terms;
+    if t.is_empty() || t.len() > 8 || t.windows(2).any(|w| w[0].years >= w[1].years) {
+        return Err("Сроки «Накопления»: от 1 до 8, по возрастанию".into());
+    }
+    if t.iter().any(|x| x.years == 0 || x.years > 16 || x.share_ppm > PPM) {
+        return Err("Срок «Накопления» — 1–16 лет, доля — не больше 100%".into());
     }
     Ok(())
 }

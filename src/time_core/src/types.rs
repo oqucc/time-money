@@ -39,7 +39,7 @@ pub struct Params {
     pub alpha_ppm: u64,
     /// Нижняя граница множителя k.
     pub k_min_ppm: u64,
-    /// Верхняя граница множителя k (≤ 1.0 до решения по P > T).
+    /// Верхняя граница скорости «на руки» (решение 30.11.2026: 0,8; остальное — банку).
     pub k_max_ppm: u64,
     /// Максимальное изменение k за один шаг регулятора. 100% — без ограничения:
     /// k сразу встаёт туда, куда указывает отклонение цены (решение 30.11.2026).
@@ -60,6 +60,24 @@ pub struct Params {
     pub preverify_cap_secs: u64,
     /// Лимит регистраций в час (защита от спама: вычисления оплачивает проект).
     pub registrations_per_hour: u32,
+    /// «Накопление»: срок в годах → какая доля банковской части генезиса (1 − k)
+    /// идёт бонусом к вложенному времени. Бонус = сумма · доля · (1 − k), за весь срок.
+    #[serde(default = "default_savings_terms")]
+    pub savings_terms: Vec<SavingsTerm>,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SavingsTerm {
+    pub years: u8,
+    pub share_ppm: u64,
+}
+
+/// Решение основателя 30.11.2026: при k = 0,8 бонус 2% / 4% / 7% / 12% / 20%.
+pub fn default_savings_terms() -> Vec<SavingsTerm> {
+    [(1, 100_000), (2, 200_000), (4, 350_000), (8, 600_000), (16, 1_000_000)]
+        .into_iter()
+        .map(|(years, share_ppm)| SavingsTerm { years, share_ppm })
+        .collect()
 }
 
 impl Default for Params {
@@ -67,7 +85,7 @@ impl Default for Params {
         Self {
             alpha_ppm: 1_000_000,
             k_min_ppm: 10_000,
-            k_max_ppm: 990_000,
+            k_max_ppm: 800_000,
             max_step_ppm: 1_000_000,
             tick_interval_secs: 86_400,
             price_max_age_secs: 2 * 86_400,
@@ -77,6 +95,7 @@ impl Default for Params {
             sma_days: 50,
             preverify_cap_secs: 30 * 86_400,
             registrations_per_hour: 1_000,
+            savings_terms: default_savings_terms(),
         }
     }
 }
@@ -122,8 +141,42 @@ pub struct User {
     pub claimed_e8s: u64,
     #[serde(default)]
     pub claims: u32,
+    /// Пожертвования: какая доля поступающего времени уходит в банк, ppm.
+    #[serde(default)]
+    pub donation_ppm: u64,
+    /// Всего подарено банку времени, e8s (основа силы голоса в будущей DAO).
+    #[serde(default)]
+    pub donated_e8s: u64,
+    /// Действующие «Накопления».
+    #[serde(default)]
+    pub savings: Vec<Saving>,
 }
 cbor_storable!(User);
+
+/// Одно «Накопление»: вложенное время + бонус, выплачиваются равномерно за срок.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Saving {
+    pub id: u64,
+    pub years: u8,
+    pub principal_e8s: u64,
+    pub bonus_e8s: u64,
+    pub start: u64,
+    pub end: u64,
+    /// Уже выплачено (учтено в начислении), e8s.
+    pub paid_e8s: u64,
+}
+
+impl Saving {
+    pub fn total(&self) -> u64 {
+        self.principal_e8s + self.bonus_e8s
+    }
+    /// Сколько должно быть выплачено к моменту `now` (равномерно, без округления вверх).
+    pub fn owed_at(&self, now: u64) -> u64 {
+        let dur = self.end.saturating_sub(self.start).max(1) as u128;
+        let el = now.saturating_sub(self.start).min(self.end - self.start) as u128;
+        (self.total() as u128 * el / dur) as u64
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StoredPrincipal(pub Principal);
@@ -215,6 +268,23 @@ pub struct Totals {
     /// Выпуски с неизвестным исходом — требуют сверки администратором.
     pub unresolved_e8s: u64,
     pub claim_seq: u64,
+    /// «Накопления»: ещё не выплачено (вложено + бонус), e8s.
+    #[serde(default)]
+    pub savings_outstanding_e8s: u64,
+    /// Всего вложено в «Накопления» (сожжено), e8s.
+    #[serde(default)]
+    pub savings_principal_e8s: u64,
+    /// Всего бонусов «Накоплений» (зарезервировано из казны), e8s.
+    #[serde(default)]
+    pub savings_bonus_e8s: u64,
+    #[serde(default)]
+    pub savings_opened: u64,
+    /// Всего подарено банку времени, e8s.
+    #[serde(default)]
+    pub donated_e8s: u64,
+    /// Сколько людей сейчас дарят часть времени.
+    #[serde(default)]
+    pub donors: u64,
 }
 cbor_storable!(Totals);
 
@@ -324,6 +394,31 @@ pub struct MeView {
     /// Если задано — начисление остановится в этот момент (лимит до верификации).
     pub accrual_stops_at: Option<u64>,
     pub server_time_ns: u64,
+    pub donation_ppm: u64,
+    pub donated_e8s: u64,
+    pub savings: Vec<SavingView>,
+    /// Скорость поступления из «Накоплений», e8s в час (до вычета пожертвования).
+    pub savings_rate_e8s_per_hour: u64,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct SavingView {
+    pub saving: Saving,
+    pub rate_e8s_per_hour: u64,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct SavingPreview {
+    pub years: u8,
+    pub amount_e8s: u64,
+    /// Бонус по таблице и текущей скорости генезиса.
+    pub bonus_nominal_e8s: u64,
+    /// Бонус с учётом пределов (личная доля человека, резерв казны).
+    pub bonus_e8s: u64,
+    pub total_e8s: u64,
+    pub rate_e8s_per_hour: u64,
+    pub ends_at: u64,
+    pub limited_by: Option<String>,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug)]
@@ -368,6 +463,12 @@ pub struct StatsView {
     pub params: Params,
     pub ledger: Option<Principal>,
     pub server_time_ns: u64,
+    pub savings_outstanding_e8s: u64,
+    pub savings_principal_e8s: u64,
+    pub savings_bonus_e8s: u64,
+    pub savings_opened: u64,
+    pub donated_e8s: u64,
+    pub donors: u64,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug)]

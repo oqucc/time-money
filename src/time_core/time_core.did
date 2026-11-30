@@ -62,8 +62,10 @@ type MarketPrice = record {
 };
 type MeView = record {
   claims : nat32;
+  donation_ppm : nat64;
   "principal" : principal;
   verified : bool;
+  donated_e8s : nat64;
   provider : opt text;
   claimed_e8s : nat64;
   // Можно получить сейчас (только у верифицированных).
@@ -74,9 +76,12 @@ type MeView = record {
   accrued_e8s : nat64;
   server_time_ns : nat64;
   verified_at : opt nat64;
+  savings : vec SavingView;
   // Текущая скорость начисления, e8s в час (= k · 1 TIME/час).
   rate_e8s_per_hour : nat64;
   registered_at : opt nat64;
+  // Скорость поступления из «Накоплений», e8s в час (до вычета пожертвования).
+  savings_rate_e8s_per_hour : nat64;
   registered : bool;
 };
 // Запись журнала расходов из «Операционных расходов».
@@ -108,7 +113,7 @@ type OracleView = record {
 type Params = record {
   // Окно скользящей средней, дней.
   sma_days : nat32;
-  // Верхняя граница множителя k (≤ 1.0 до решения по P > T).
+  // Верхняя граница скорости «на руки» (решение 30.11.2026: 0,8; остальное — банку).
   k_max_ppm : nat64;
   // Максимальный скачок корзины страны за одно обновление без флага force.
   max_basket_jump_ppm : nat64;
@@ -124,6 +129,9 @@ type Params = record {
   k_min_ppm : nat64;
   // Минимум стран в корзине для работы регулятора.
   min_countries : nat32;
+  // «Накопление»: срок в годах → какая доля банковской части генезиса (1 − k)
+  // идёт бонусом к вложенному времени. Бонус = сумма · доля · (1 − k), за весь срок.
+  savings_terms : vec SavingsTerm;
   // Максимальное изменение k за один шаг регулятора. 100% — без ограничения:
   // k сразу встаёт туда, куда указывает отклонение цены (решение 30.11.2026).
   max_step_ppm : nat64;
@@ -150,21 +158,54 @@ type Result = variant { Ok : vec FxResult; Err : text };
 type Result_1 = variant { Ok : TickReport; Err : text };
 type Result_2 = variant { Ok; Err : text };
 type Result_3 = variant { Ok : ClaimOk; Err : text };
-type Result_4 = variant { Ok : CountryView; Err : text };
-type Result_5 = variant { Ok : OpexSpend; Err : text };
-type Result_6 = variant { Ok : MeView; Err : text };
+type Result_4 = variant { Ok : SavingView; Err : text };
+type Result_5 = variant { Ok : CountryView; Err : text };
+type Result_6 = variant { Ok : OpexSpend; Err : text };
+type Result_7 = variant { Ok : SavingPreview; Err : text };
+type Result_8 = variant { Ok : MeView; Err : text };
 type Role = record { is_admin : bool; is_owner : bool };
+// Одно «Накопление»: вложенное время + бонус, выплачиваются равномерно за срок.
+type Saving = record {
+  id : nat64;
+  end : nat64;
+  start : nat64;
+  // Уже выплачено (учтено в начислении), e8s.
+  paid_e8s : nat64;
+  bonus_e8s : nat64;
+  principal_e8s : nat64;
+  years : nat8;
+};
+type SavingPreview = record {
+  ends_at : nat64;
+  // Бонус по таблице и текущей скорости генезиса.
+  bonus_nominal_e8s : nat64;
+  total_e8s : nat64;
+  amount_e8s : nat64;
+  // Бонус с учётом пределов (личная доля человека, резерв казны).
+  bonus_e8s : nat64;
+  rate_e8s_per_hour : nat64;
+  limited_by : opt text;
+  years : nat8;
+};
+type SavingView = record { saving : Saving; rate_e8s_per_hour : nat64 };
+type SavingsTerm = record { share_ppm : nat64; years : nat8 };
 type StatsView = record {
   minted_e8s : nat64;
   verified : nat64;
+  donated_e8s : nat64;
   in_flight_e8s : nat64;
+  savings_bonus_e8s : nat64;
   treasury_e8s : nat64;
+  donors : nat64;
+  savings_outstanding_e8s : nat64;
+  savings_principal_e8s : nat64;
   unresolved_e8s : nat64;
   regulator : RegulatorState;
   server_time_ns : nat64;
   ledger : opt principal;
   users : nat64;
   market : MarketPrice;
+  savings_opened : nat64;
   k_ppm : nat64;
   params : Params;
 };
@@ -213,19 +254,29 @@ service : (opt InitArgs) -> {
   is_verified : (principal) -> (bool) query;
   list_admins : () -> (vec principal) query;
   my_role : () -> (Role) query;
+  // «Накопление»: вложить TIME из кошелька на срок. Сумма сжигается (уходит с рынка),
+  // бонус резервируется из казны; вместе они выплачиваются равномерно за срок через
+  // обычное «Получить накопленное». Досрочного выхода нет.
+  // Перед вызовом кошелёк разрешает ядру списание суммы (`icrc2_approve`).
+  open_saving : (nat64, nat8) -> (Result_4);
   oracle_remove_country : (text) -> (Result_2);
   // Внести или обновить корзину страны (этап 1: ручной ввод с указанием источника).
   // Скачок больше `max_basket_jump_ppm` отклоняется без `force` — защита от опечаток.
-  oracle_upsert_country : (CountryInput, bool) -> (Result_4);
+  oracle_upsert_country : (CountryInput, bool) -> (Result_5);
   owner_add_admin : (principal) -> (Result_2);
   // Оплатить расход со счёта «Операционные расходы» (например, обмен на циклы).
   // Только владелец; каждая оплата попадает в публичный журнал.
-  owner_opex_pay : (Account, nat64, text) -> (Result_5);
+  owner_opex_pay : (Account, nat64, text) -> (Result_6);
   owner_remove_admin : (principal) -> (Result_2);
   owner_set_params : (Params) -> (Result_2);
   // Сменить канистру курсов (на случай миграции XRC; в тестах — заглушка).
   owner_set_xrc : (opt principal) -> (Result_2);
-  register : () -> (Result_6);
+  // Рассчитать «Накопление» без вложения: бонус, сумма, прибавка к скорости.
+  preview_saving : (nat64, nat8) -> (Result_7) query;
+  register : () -> (Result_8);
+  // Пожертвования: какая доля поступающего времени (генезис + «Накопления») уходит
+  // в банк времени. Подаренное копится в счётчике человека — основа силы голоса.
+  set_donation : (nat64) -> (Result_8);
   // Точка подключения World ID. В прототипе отключена: проверка zk-доказательства
   // в канистре — отдельный этап (раздел 5.3 ж документа архитектуры).
   verify_world_id : (text) -> (Result_2);

@@ -13,6 +13,8 @@ use time_core::Role;
 const HOUR: Duration = Duration::from_secs(3_600);
 const DAY: Duration = Duration::from_secs(86_400);
 const TIME: u64 = 100_000_000;
+/// Скорость «на руки» при цене на цели: потолок 0,8 TIME в час (решение 30.11.2026).
+const RATE: u64 = TIME * 8 / 10;
 
 fn owner() -> Principal {
     Principal::self_authenticating(b"owner")
@@ -142,11 +144,11 @@ fn full_flow_register_accrue_verify_claim() {
     let env = setup();
     let me = env.register(alice());
     assert!(me.registered && !me.verified);
-    assert_eq!(me.rate_e8s_per_hour, TIME);
+    assert_eq!(me.rate_e8s_per_hour, RATE);
 
     env.advance(2 * HOUR);
     let me = env.me(alice());
-    approx(me.accrued_e8s, 2 * TIME, TIME / 100);
+    approx(me.accrued_e8s, 2 * RATE, TIME / 100);
     assert_eq!(me.claimable_e8s, 0, "до верификации получить нельзя");
 
     let err = env.claim(alice()).unwrap_err();
@@ -154,13 +156,13 @@ fn full_flow_register_accrue_verify_claim() {
 
     env.verify(alice(), "human-1").unwrap();
     let ok = env.claim(alice()).unwrap();
-    approx(ok.amount_e8s, 2 * TIME, TIME / 100);
+    approx(ok.amount_e8s, 2 * RATE, TIME / 100);
     assert_eq!(env.balance(alice()), ok.amount_e8s, "баланс в леджере = выпущенному");
 
     // Повторный claim сразу — почти нечего получать (только секунды).
     env.advance(HOUR);
     let ok2 = env.claim(alice()).unwrap();
-    approx(ok2.amount_e8s, TIME, TIME / 100);
+    approx(ok2.amount_e8s, RATE, TIME / 100);
     let s = env.stats();
     assert_eq!(s.minted_e8s, ok.amount_e8s + ok2.amount_e8s);
     assert_eq!(s.in_flight_e8s, 0);
@@ -173,14 +175,14 @@ fn preverification_accrual_capped_at_30_days() {
     env.register(alice());
     env.advance(45 * DAY);
     let me = env.me(alice());
-    approx(me.accrued_e8s, 30 * 24 * TIME, TIME / 100);
+    approx(me.accrued_e8s, 30 * 24 * RATE, TIME / 100);
     assert_eq!(me.rate_e8s_per_hour, 0, "после 30 дней без верификации начисление стоит");
 
     env.verify(alice(), "human-1").unwrap();
     env.advance(HOUR);
     let ok = env.claim(alice()).unwrap();
     // 30 дней до лимита + 1 час после верификации; 15 дней разрыва сгорели.
-    approx(ok.amount_e8s, 30 * 24 * TIME + TIME, TIME / 100);
+    approx(ok.amount_e8s, 30 * 24 * RATE + RATE, TIME / 100);
 }
 
 #[test]
@@ -247,7 +249,7 @@ fn regulator_safe_mode_then_lowers_k_and_feeds_treasury() {
     let r: Result<TickReport, String> = env.update(owner(), "admin_regulator_tick", encode_args(()).unwrap());
     let r = r.unwrap();
     assert!(matches!(r.status, RegulatorStatus::SafeMode(_)));
-    assert_eq!(r.k_after_ppm, 1_000_000);
+    assert_eq!(r.k_after_ppm, 800_000, "старт — на потолке 0,8");
 
     // Меньше 4 стран — безопасный режим.
     env.upsert_country("AA", 300_000, 1_000_000, false).unwrap();
@@ -258,16 +260,16 @@ fn regulator_safe_mode_then_lowers_k_and_feeds_treasury() {
     assert!(matches!(r.unwrap().status, RegulatorStatus::SafeMode(m) if m.contains('4')));
 
     env.upsert_country("DD", 300_000, 1_000_000, false).unwrap();
-    // Цель T = 300 / 730 ≈ 0.411 USD; рынок 0.20 USD → d ≈ −51.3% → k ≈ 48.7%.
+    // Цель T = 300 / 730 ≈ 0.411 USD; рынок 0.20 USD → d ≈ −51.3% → k = 0,8 · 0,487 ≈ 39%.
     // Шаг не ограничен: k сразу встаёт на нужное значение.
     let r: Result<TickReport, String> = env.update(owner(), "admin_regulator_tick", encode_args(()).unwrap());
     let r = r.unwrap();
     assert_eq!(r.status, RegulatorStatus::Active);
     let target = 300_000_000u64 / 730;
-    let expected_k = 1_000_000 - (target - 200_000) * 1_000_000 / target;
+    let expected_k = 800_000 * (1_000_000 - (target - 200_000) * 1_000_000 / target) / 1_000_000;
     approx(r.k_after_ppm, expected_k, 100);
 
-    // Час при k ≈ 0.487: пользователю ≈ 0.487 TIME, казне остальное.
+    // Час при k ≈ 0,39: пользователю ≈ 0,39 TIME, казне остальное.
     let _ = env.claim(alice()); // обнулить накопленное (может быть «нечего получать»)
     let treasury_before = env.stats().treasury_e8s;
     env.advance(HOUR);
@@ -280,18 +282,18 @@ fn regulator_safe_mode_then_lowers_k_and_feeds_treasury() {
     env.advance(3 * HOUR);
     let k: Vec<KPoint> = env.query(owner(), "get_k_history", encode_args((10u32,)).unwrap());
     approx(k.last().unwrap().k_ppm, expected_k, 100);
-    // Через сутки цена выше цели → таймер поднимает k сразу до потолка 99%.
+    // Через сутки цена выше цели → таймер поднимает k сразу до потолка 0,8.
     env.advance(DAY);
     env.advance(HOUR);
     let k: Vec<KPoint> = env.query(owner(), "get_k_history", encode_args((10u32,)).unwrap());
-    assert_eq!(k.last().unwrap().k_ppm, 990_000, "потолок скорости 99%");
+    assert_eq!(k.last().unwrap().k_ppm, 800_000, "потолок скорости 0,8");
 }
 
 #[test]
 fn owner_sets_params_with_validation() {
     let env = setup();
     let mut p = env.stats().params;
-    assert_eq!((p.k_min_ppm, p.k_max_ppm, p.max_step_ppm, p.min_countries, p.max_basket_jump_ppm), (10_000, 990_000, 1_000_000, 4, 1_000_000));
+    assert_eq!((p.k_min_ppm, p.k_max_ppm, p.max_step_ppm, p.min_countries, p.max_basket_jump_ppm), (10_000, 800_000, 1_000_000, 4, 1_000_000));
     p.min_countries = 5;
     p.k_min_ppm = 20_000;
     let r: Result<(), String> = env.update(owner(), "owner_set_params", encode_one(p.clone()).unwrap());

@@ -311,7 +311,8 @@ function Admins({ identity, data }: { identity: Identity; data: AppData }) {
 }
 
 type ParamKind = "pct" | "days" | "int";
-type ParamField = { key: keyof ParamsT; kind: ParamKind; ru: string; en: string; hintRu?: string; hintEn?: string };
+type NumericParam = Exclude<keyof ParamsT, "savings_terms">;
+type ParamField = { key: NumericParam; kind: ParamKind; ru: string; en: string; hintRu?: string; hintEn?: string };
 
 const PARAM_FIELDS: ParamField[] = [
   { key: "k_min_ppm", kind: "pct", ru: "Скорость генезиса: минимум", en: "Genesis rate: minimum" },
@@ -363,7 +364,7 @@ function Params({ identity, data, refresh }: Props) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (invalid) return;
-    const next = { ...p } as Record<string, bigint | number>;
+    const next = { ...p } as unknown as Record<string, unknown>;
     parsed.forEach(({ f, v }) => {
       next[f.key] = typeof p[f.key] === "number" ? Number(v) : (v as bigint);
     });

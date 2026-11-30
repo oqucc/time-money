@@ -151,16 +151,17 @@ pub struct RegulatorMath {
 
 /// Новый множитель k по рыночной цене `p` и целевой `t` (оба micro-USD).
 ///
-/// k* = clamp(1 + α·(P − T)/T, k_min, k_max), затем изменение ограничено
-/// `max_step_ppm` относительно текущего k (защита от раскачки и манипуляций).
+/// k* = clamp(k_max · (1 + α·(P − T)/T), k_min, k_max): при цене на цели —
+/// потолок k_max (решение 30.11.2026: 0,8), при падении цены k снижается на тот же
+/// процент. Затем изменение ограничено `max_step_ppm` относительно текущего k.
 pub fn next_k(current_k_ppm: u64, p: u64, t: u64, r: RegulatorMath) -> u64 {
     if t == 0 {
         return current_k_ppm;
     }
     let d_ppm: i128 = ((p as i128) - (t as i128)) * (PPM as i128) / (t as i128);
-    let target: i128 = PPM as i128 + (r.alpha_ppm as i128) * d_ppm / (PPM as i128);
     let lo = r.k_min_ppm.min(r.k_max_ppm) as i128;
     let hi = r.k_max_ppm.max(r.k_min_ppm).min(PPM) as i128;
+    let target: i128 = hi + hi * (r.alpha_ppm as i128) * d_ppm / (PPM as i128 * PPM as i128);
     let target = target.clamp(lo, hi);
     let cur = current_k_ppm as i128;
     let step = r.max_step_ppm as i128;
@@ -262,5 +263,11 @@ mod tests {
         assert_eq!(next_k(900_000, 1_000_000, 1_000_000, R), 920_000);
         // Нулевая цель — безопасный отказ.
         assert_eq!(next_k(777_000, 5, 0, R), 777_000);
+        // Потолок 0,8: цена на цели → 0,8; на 25% ниже → 0,6; выше цели → 0,8.
+        let r8 = RegulatorMath { alpha_ppm: PPM, k_min_ppm: 10_000, k_max_ppm: 800_000, max_step_ppm: PPM };
+        assert_eq!(next_k(PPM, 1_000_000, 1_000_000, r8), 800_000);
+        assert_eq!(next_k(800_000, 750_000, 1_000_000, r8), 600_000);
+        assert_eq!(next_k(600_000, 3_000_000, 1_000_000, r8), 800_000);
+        assert_eq!(next_k(800_000, 1, 1_000_000, r8), 10_000);
     }
 }

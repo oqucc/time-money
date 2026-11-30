@@ -4,3 +4,4 @@ src/frontend/dist/
 **/src/bindings/
 .icp/cache/
 *.log
+/target-old
