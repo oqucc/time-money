@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Identity } from "@icp-sdk/core/agent";
 import { coreActor, unwrap } from "../lib/ic";
 import type { AppData } from "../lib/hooks";
@@ -6,14 +6,18 @@ import { useToast } from "../lib/hooks";
 import { useI18n } from "../lib/i18n";
 import { COUNTRY_CATALOG, type CatalogCountry } from "../lib/countries";
 import { dateOnly, parseScaled, usd } from "../lib/format";
+import type { FxRate } from "../bindings/time_core";
 
 /**
- * Сетка продуктовых корзин: основатель вручную вносит найденные значения,
- * сетка сразу пересчитывает на человека и в доллары и показывает медиану.
+ * Сетка продуктовых корзин: основатель вручную вносит стоимость корзины из отчёта,
+ * курс к доллару канистра берёт сама из Exchange Rate Canister (XRC), сетка сразу
+ * пересчитывает на человека и в доллары и показывает медиану.
+ * Делитель «человек в корзине» зашит в каталог (Турция — семья из 4).
  * Черновики хранятся в браузере, пока не сохранены в ядро.
  */
 
-type Draft = { basket: string; people: string; fx: string; period: string; url: string };
+/** `fx` — ручной курс, только если XRC не знает валюту. */
+type Draft = { basket: string; url: string; fx?: string };
 type Row = {
   c: CatalogCountry;
   draft: Draft;
@@ -24,6 +28,9 @@ type Row = {
   savedUsd: bigint | null;
   savedAt?: bigint;
   dirty: boolean;
+  rate?: FxRate;
+  /** XRC не дал курс — показываем поле для ручного ввода. */
+  manualFx: boolean;
 };
 
 const DRAFT_KEY = "basket-drafts-v1";
@@ -56,10 +63,17 @@ function meanOf(values: bigint[]): bigint | null {
 }
 
 /** Строка для поля ввода из хранимого значения × scale. */
-const fromScaled = (v: bigint, digits: number) => {
-  const s = (Number(v) / 10 ** digits).toString();
-  return s;
-};
+const fromScaled = (v: bigint, digits: number) => (Number(v) / 10 ** digits).toString();
+
+/** Курс старше суток — пора обновить. */
+const FX_STALE_NS = 24n * 3_600n * 1_000_000_000n;
+const nowNs = () => BigInt(Date.now()) * 1_000_000n;
+
+function fxText(micro: bigint, lang: string): string {
+  const v = Number(micro) / 1e6;
+  const digits = v >= 1000 ? 0 : v >= 10 ? 2 : 4;
+  return new Intl.NumberFormat(lang === "ru" ? "ru-RU" : "en-US", { maximumFractionDigits: digits }).format(v);
+}
 
 export function BasketGrid({
   identity,
@@ -76,8 +90,17 @@ export function BasketGrid({
   const [busy, setBusy] = useState<string | null>(null);
   const [force, setForce] = useState<Record<string, boolean>>({});
   const [showDeveloped, setShowDeveloped] = useState(false);
+  const [rates, setRates] = useState<Map<string, FxRate>>(new Map());
+  const [fxErrors, setFxErrors] = useState<Record<string, string>>({});
+  const autoTried = useRef(false);
 
   useEffect(() => storeDrafts(drafts), [drafts]);
+
+  const loadRates = useCallback(async () => {
+    const list = await coreActor(identity).get_fx_rates();
+    setRates(new Map(list.map((r) => [r.currency, r])));
+    return list;
+  }, [identity]);
 
   const saved = useMemo(() => {
     const m = new Map<string, (typeof data.oracle.countries)[number]>();
@@ -89,20 +112,23 @@ export function BasketGrid({
     () =>
       COUNTRY_CATALOG.map((c) => {
         const s = saved.get(c.code);
+        const people = BigInt(c.people);
+        // В поле показываем значение «как в отчёте» (для Турции — на семью).
         const fallback: Draft = s
-          ? {
-              basket: fromScaled(s.country.basket_local_milli, 3),
-              people: "1",
-              fx: fromScaled(s.country.local_per_usd_micro, 6),
-              period: s.country.period,
-              url: s.country.source_url,
-            }
-          : { basket: "", people: String(c.people), fx: "", period: "", url: "" };
+          ? { basket: fromScaled(s.country.basket_local_milli * people, 3), url: s.country.source_url }
+          : { basket: "", url: "" };
         const draft = drafts[c.code] ?? fallback;
         const basketMilli = parseScaled(draft.basket, 3);
-        const people = /^\d{1,2}$/.test(draft.people.trim()) ? BigInt(draft.people.trim()) : null;
-        const fxMicro = parseScaled(draft.fx, 6);
-        const perPersonMilli = basketMilli && people && people > 0n ? basketMilli / people : null;
+        const rate = rates.get(c.currency);
+        const manualFx = !rate && fxErrors[c.currency] !== undefined;
+        const fxMicro = rate
+          ? rate.local_per_usd_micro
+          : manualFx
+            ? parseScaled(draft.fx ?? "", 6)
+            : s
+              ? s.country.local_per_usd_micro
+              : null;
+        const perPersonMilli = basketMilli ? basketMilli / people : null;
         const draftUsd =
           perPersonMilli && fxMicro && fxMicro > 0n ? (perPersonMilli * 1_000_000_000n) / fxMicro : null;
         const savedUsd = s ? s.basket_usd_micro : null;
@@ -111,12 +137,13 @@ export function BasketGrid({
           draftUsd !== null &&
           (!s ||
             perPersonMilli !== s.country.basket_local_milli ||
-            fxMicro !== s.country.local_per_usd_micro ||
-            draft.period !== s.country.period ||
+            (manualFx && fxMicro !== s.country.local_per_usd_micro) ||
             draft.url.trim() !== s.country.source_url);
-        return { c, draft, draftUsd, perPersonMilli, fxMicro, savedUsd, savedAt: s?.country.updated_at, dirty };
+        return {
+          c, draft, draftUsd, perPersonMilli, fxMicro, savedUsd, savedAt: s?.country.updated_at, dirty, rate, manualFx,
+        };
       }),
-    [drafts, saved],
+    [drafts, saved, rates, fxErrors],
   );
 
   // Медиана: черновик, если он заполнен, иначе сохранённое значение.
@@ -136,7 +163,7 @@ export function BasketGrid({
   );
   const dirtyRows = rows.filter((r) => r.dirty);
 
-  const setField = (code: string, field: keyof Draft, value: string, base: Draft) =>
+  const setField = (code: string, field: "basket" | "url" | "fx", value: string, base: Draft) =>
     setDrafts((d) => ({ ...d, [code]: { ...(d[code] ?? base), [field]: value } }));
 
   const clearDraft = (code: string) =>
@@ -154,8 +181,9 @@ export function BasketGrid({
         name: lang === "ru" ? r.c.ru : r.c.en,
         currency: r.c.currency,
         basket_local_milli: r.perPersonMilli,
+        // Канистра подставит свой курс из XRC; ручной учитывается, только если его нет.
         local_per_usd_micro: r.fxMicro,
-        period: r.draft.period.trim(),
+        period: "",
         source_url: r.draft.url.trim(),
         source_sha256: "",
       },
@@ -179,6 +207,51 @@ export function BasketGrid({
     }
   };
 
+  const visibleRows = rows.filter((r) => showDeveloped || r.c.group === "emerging" || r.draftUsd || r.savedUsd);
+  const currencies = [...new Set(visibleRows.map((r) => r.c.currency))];
+
+  const refreshFx = async (silent: boolean) => {
+    setBusy("fx");
+    try {
+      const results = unwrap(await coreActor(identity).admin_refresh_fx(currencies));
+      const errors: Record<string, string> = {};
+      results.forEach((r) => {
+        if (r.error !== undefined) errors[r.currency] = r.error;
+      });
+      setFxErrors(errors);
+      await loadRates();
+      await refresh();
+      const ok = results.length - Object.keys(errors).length;
+      const failed = Object.entries(errors).map(([c, e]) => `${c}: ${e}`);
+      if (!silent || failed.length) {
+        toast(failed.length ? "error" : "ok", [t("gridFxDone", { ok, total: results.length }), ...failed].join(". "));
+      }
+    } catch (e) {
+      if (!silent) toast("error", t("errGeneric", { message: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Курсы подтягиваются сами: при открытии сетки, если каких-то нет или они старше суток.
+  useEffect(() => {
+    if (autoTried.current) return;
+    autoTried.current = true;
+    loadRates()
+      .then((list) => {
+        const have = new Map(list.map((r) => [r.currency, r]));
+        const stale = currencies.some((c) => {
+          const r = have.get(c);
+          return !r || nowNs() - r.fetched_at > FX_STALE_NS;
+        });
+        if (stale) void refreshFx(true);
+      })
+      .catch(() => {
+        /* нет связи — курсы обновятся по кнопке */
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const saveAll = () =>
     run("all", async () => {
       let ok = 0;
@@ -194,7 +267,7 @@ export function BasketGrid({
       return t("gridSavedCount", { count: ok });
     });
 
-  const visible = rows.filter((r) => showDeveloped || r.c.group === "emerging" || r.draftUsd || r.savedUsd);
+  const visible = visibleRows;
   const name = (c: CatalogCountry) => (lang === "ru" ? c.ru : c.en);
 
   return (
@@ -223,6 +296,9 @@ export function BasketGrid({
           </span>
         </div>
         <div className="grid-actions">
+          <button className="btn btn-secondary" disabled={busy !== null} onClick={() => refreshFx(false)}>
+            {busy === "fx" ? t("gridFxRefreshing") : t("gridFxRefresh")}
+          </button>
           <button className="btn btn-primary" disabled={busy !== null || dirtyRows.length === 0} onClick={saveAll}>
             {busy === "all" ? t("gridSaving") : t("gridSaveAll", { count: dirtyRows.length })}
           </button>
@@ -236,9 +312,9 @@ export function BasketGrid({
               <th scope="col">{t("colCountry")}</th>
               <th scope="col">{t("gridColWhere")}</th>
               <th scope="col">{t("gridColBasket")}</th>
-              <th scope="col">{t("gridColPeople")}</th>
-              <th scope="col">{t("gridColFx")}</th>
-              <th scope="col">{t("colPeriod")}</th>
+              <th scope="col" className="num">
+                {t("gridColFx")}
+              </th>
               <th scope="col">{t("gridColLink")}</th>
               <th scope="col" className="num">
                 {t("gridColUsd")}
@@ -276,37 +352,40 @@ export function BasketGrid({
                       aria-invalid={invalid(base.basket, parseScaled(base.basket, 3) !== null)}
                       onChange={(e) => setField(r.c.code, "basket", e.target.value, base)}
                     />
+                    {r.c.people > 1 && <span className="muted cell-note">{t("gridPerFamily", { count: r.c.people })}</span>}
                   </td>
-                  <td>
-                    <input
-                      className="cell cell-xs"
-                      inputMode="numeric"
-                      value={base.people}
-                      aria-label={`${name(r.c)}: ${t("gridColPeople")}`}
-                      aria-invalid={invalid(base.people, /^[1-9]\d?$/.test(base.people.trim()))}
-                      onChange={(e) => setField(r.c.code, "people", e.target.value, base)}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      className="cell"
-                      inputMode="decimal"
-                      value={base.fx}
-                      placeholder="0"
-                      aria-label={`${name(r.c)}: ${t("gridColFx")}`}
-                      aria-invalid={invalid(base.fx, parseScaled(base.fx, 6) !== null)}
-                      onChange={(e) => setField(r.c.code, "fx", e.target.value, base)}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      className="cell cell-sm"
-                      value={base.period}
-                      placeholder="2026-10"
-                      maxLength={16}
-                      aria-label={`${name(r.c)}: ${t("colPeriod")}`}
-                      onChange={(e) => setField(r.c.code, "period", e.target.value, base)}
-                    />
+                  <td className="num grid-fx">
+                    {r.rate ? (
+                      <>
+                        <span className="grid-fx-value">{fxText(r.rate.local_per_usd_micro, lang)}</span>
+                        <span className="muted">
+                          {t("gridFxSource", {
+                            date: dateOnly(
+                              r.rate.forex_timestamp !== undefined
+                                ? r.rate.forex_timestamp * 1_000_000_000n
+                                : r.rate.fetched_at,
+                              lang,
+                            ),
+                            count: Number(r.rate.sources),
+                          })}
+                        </span>
+                      </>
+                    ) : r.manualFx ? (
+                      <>
+                        <input
+                          className="cell"
+                          inputMode="decimal"
+                          value={base.fx ?? ""}
+                          placeholder="0"
+                          aria-label={`${name(r.c)}: ${t("gridColFx")}`}
+                          aria-invalid={invalid(base.fx ?? "", parseScaled(base.fx ?? "", 6) !== null)}
+                          onChange={(e) => setField(r.c.code, "fx", e.target.value, base)}
+                        />
+                        <span className="muted">{t("gridFxManual")}</span>
+                      </>
+                    ) : (
+                      <span className="muted">{busy === "fx" ? t("gridFxRefreshing") : t("gridFxNone")}</span>
+                    )}
                   </td>
                   <td>
                     <input

@@ -1,8 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["src/time_core", "tests/integration"]
+members = ["src/time_core", "tests/integration", "tests/mock_xrc"]
 
 [workspace.dependencies]
+futures = { version = "0.3", default-features = false, features = ["alloc"] }
 candid = "0.10"
 ic-cdk = "0.19"
 ic-cdk-timers = "1"

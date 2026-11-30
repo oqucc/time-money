@@ -1088,6 +1088,31 @@ code {
   border-color: var(--danger);
 }
 
+.grid-fx {
+  min-width: 128px;
+}
+
+.grid-fx > span {
+  display: block;
+}
+
+.grid-fx-value {
+  font: 500 15px/1.3 var(--body);
+  font-variant-numeric: tabular-nums;
+}
+
+.grid-fx .muted,
+.cell-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.cell-note {
+  max-width: 130px;
+}
+
 .grid-usd {
   font: 500 16px/1.3 var(--display);
   white-space: nowrap;

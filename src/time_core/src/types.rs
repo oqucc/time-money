@@ -90,6 +90,9 @@ pub struct Config {
     #[serde(default)]
     pub ledger: Option<Principal>,
     pub params: Params,
+    /// Exchange Rate Canister. `None` — mainnet `uf6dk-…`; в тестах подменяется.
+    #[serde(default)]
+    pub xrc: Option<Principal>,
 }
 cbor_storable!(Config);
 
@@ -248,6 +251,29 @@ pub struct CountryInput {
     pub period: String,
     pub source_url: String,
     pub source_sha256: String,
+}
+
+/// Курс валюты из XRC, хранится в канистре.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FxRate {
+    /// ISO-код валюты, напр. «MXN».
+    pub currency: String,
+    /// Единиц валюты за 1 USD × 1_000_000.
+    pub local_per_usd_micro: u64,
+    /// Дата форекс-данных у XRC (секунды от эпохи).
+    pub forex_timestamp: Option<u64>,
+    /// Сколько источников XRC дали курс.
+    pub sources: u64,
+    /// Когда канистра получила курс (нс).
+    pub fetched_at: u64,
+}
+cbor_storable!(FxRate);
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct FxResult {
+    pub currency: String,
+    pub rate: Option<FxRate>,
+    pub error: Option<String>,
 }
 
 // ───────────────────────────── Ответы API ─────────────────────────────

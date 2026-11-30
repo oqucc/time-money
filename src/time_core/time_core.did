@@ -29,6 +29,20 @@ type CountryInput = record {
   local_per_usd_micro : nat64;
 };
 type CountryView = record { country : Country; basket_usd_micro : nat64 };
+// Курс валюты из XRC, хранится в канистре.
+type FxRate = record {
+  // Дата форекс-данных у XRC (секунды от эпохи).
+  forex_timestamp : opt nat64;
+  // ISO-код валюты, напр. «MXN».
+  currency : text;
+  // Сколько источников XRC дали курс.
+  sources : nat64;
+  // Когда канистра получила курс (нс).
+  fetched_at : nat64;
+  // Единиц валюты за 1 USD × 1_000_000.
+  local_per_usd_micro : nat64;
+};
+type FxResult = record { rate : opt FxRate; error : opt text; currency : text };
 type InitArgs = record {
   // Владелец (основатель). По умолчанию — тот, кто устанавливает канистру.
   owner : opt principal;
@@ -117,11 +131,12 @@ type RegulatorStatus = variant {
   // Регулятор ещё ни разу не запускался.
   NotStarted;
 };
-type Result = variant { Ok : TickReport; Err : text };
-type Result_1 = variant { Ok; Err : text };
-type Result_2 = variant { Ok : ClaimOk; Err : text };
-type Result_3 = variant { Ok : CountryView; Err : text };
-type Result_4 = variant { Ok : MeView; Err : text };
+type Result = variant { Ok : vec FxResult; Err : text };
+type Result_1 = variant { Ok : TickReport; Err : text };
+type Result_2 = variant { Ok; Err : text };
+type Result_3 = variant { Ok : ClaimOk; Err : text };
+type Result_4 = variant { Ok : CountryView; Err : text };
+type Result_5 = variant { Ok : MeView; Err : text };
 type Role = record { is_admin : bool; is_owner : bool };
 type StatsView = record {
   minted_e8s : nat64;
@@ -152,37 +167,42 @@ type UserRow = record {
 };
 service : (opt InitArgs) -> {
   admin_list_users : (nat64, nat64) -> (vec UserRow) query;
+  // Обновить курсы указанных валют из XRC (кнопка «Обновить курсы»).
+  admin_refresh_fx : (vec text) -> (Result);
   // Внеочередной шаг регулятора (администратор). Ограничение шага k действует всегда.
-  admin_regulator_tick : () -> (Result);
-  admin_revoke_verification : (principal) -> (Result_1);
+  admin_regulator_tick : () -> (Result_1);
+  admin_revoke_verification : (principal) -> (Result_2);
   // Прототип: рыночная цена вводится вручную (пула на DEX ещё нет).
-  admin_set_market_price : (nat64) -> (Result_1);
+  admin_set_market_price : (nat64) -> (Result_2);
   // Прототип: администратор отмечает пользователя как верифицированного.
   // `nullifier` — уникальный идентификатор человека у провайдера (для World ID —
   // nullifier hash из доказательства). Повторно использовать его нельзя.
-  admin_verify : (principal, text) -> (Result_1);
+  admin_verify : (principal, text) -> (Result_2);
   // Выпустить накопленное время в леджер.
   // 
   // Порядок (saga): учесть начисление → списать pending ДО await → выпуск →
   // при отказе леджера вернуть pending. Ответ леджера с неизвестным исходом
   // (ошибка декодирования) НЕ компенсируется, а уходит в сверку: двойной выпуск
   // хуже задержки.
-  claim : () -> (Result_2);
+  claim : () -> (Result_3);
+  get_fx_rates : () -> (vec FxRate) query;
   get_k_history : (nat32) -> (vec KPoint) query;
   get_me : () -> (MeView) query;
   get_oracle : () -> (OracleView) query;
   get_stats : () -> (StatsView) query;
   list_admins : () -> (vec principal) query;
   my_role : () -> (Role) query;
-  oracle_remove_country : (text) -> (Result_1);
+  oracle_remove_country : (text) -> (Result_2);
   // Внести или обновить корзину страны (этап 1: ручной ввод с указанием источника).
   // Скачок больше `max_basket_jump_ppm` отклоняется без `force` — защита от опечаток.
-  oracle_upsert_country : (CountryInput, bool) -> (Result_3);
-  owner_add_admin : (principal) -> (Result_1);
-  owner_remove_admin : (principal) -> (Result_1);
-  owner_set_params : (Params) -> (Result_1);
-  register : () -> (Result_4);
+  oracle_upsert_country : (CountryInput, bool) -> (Result_4);
+  owner_add_admin : (principal) -> (Result_2);
+  owner_remove_admin : (principal) -> (Result_2);
+  owner_set_params : (Params) -> (Result_2);
+  // Сменить канистру курсов (на случай миграции XRC; в тестах — заглушка).
+  owner_set_xrc : (opt principal) -> (Result_2);
+  register : () -> (Result_5);
   // Точка подключения World ID. В прототипе отключена: проверка zk-доказательства
   // в канистре — отдельный этап (раздел 5.3 ж документа архитектуры).
-  verify_world_id : (text) -> (Result_1);
+  verify_world_id : (text) -> (Result_2);
 }

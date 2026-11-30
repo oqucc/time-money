@@ -13,6 +13,7 @@
 
 pub mod math;
 pub mod types;
+pub mod xrc;
 
 use candid::{Nat, Principal};
 use ic_cdk::api::{msg_caller, time};
@@ -35,6 +36,13 @@ const MAX_COUNTRIES: u64 = 32;
 const MAX_ADMINS: usize = 10;
 const HISTORY_RESPONSE_DAYS: u64 = 120;
 const TIMER_PERIOD: Duration = Duration::from_secs(3_600);
+/// Курс из XRC считается свежим неделю: дольше — нужен повторный запрос.
+const FX_MAX_AGE_NS: u64 = 7 * 86_400 * NS_PER_SEC;
+/// Автообновление курсов таймером — раз в сутки (форекс у XRC дневной).
+const FX_AUTO_INTERVAL_NS: u64 = 20 * 3_600 * NS_PER_SEC;
+/// Ручное обновление не чаще раза в минуту: каждый запрос к XRC стоит циклов.
+const FX_MANUAL_COOLDOWN_NS: u64 = 60 * NS_PER_SEC;
+const FX_MAX_CURRENCIES: usize = 32;
 
 // Каждой структуре — свой MemoryId. НИКОГДА не переиспользовать номера.
 const MEM_CONFIG: MemoryId = MemoryId::new(0);
@@ -46,6 +54,7 @@ const MEM_REGULATOR: MemoryId = MemoryId::new(5);
 const MEM_TOTALS: MemoryId = MemoryId::new(6);
 const MEM_COUNTRIES: MemoryId = MemoryId::new(7);
 const MEM_ORACLE_HISTORY: MemoryId = MemoryId::new(8);
+const MEM_FX: MemoryId = MemoryId::new(9);
 
 thread_local! {
     static MM: RefCell<MemoryManager<DefaultMemoryImpl>> =
@@ -59,6 +68,7 @@ thread_local! {
             admins: vec![],
             ledger: None,
             params: Params::default(),
+            xrc: None,
         },
     ));
     static USERS: RefCell<StableBTreeMap<StoredPrincipal, User, Memory>> =
@@ -80,12 +90,19 @@ thread_local! {
     /// День от эпохи → медиана корзин (micro-USD/мес).
     static ORACLE_HISTORY: RefCell<StableBTreeMap<u64, u64, Memory>> =
         RefCell::new(StableBTreeMap::init(mem(MEM_ORACLE_HISTORY)));
+    /// Валюта → последний курс из XRC.
+    static FX_RATES: RefCell<StableBTreeMap<String, FxRate, Memory>> =
+        RefCell::new(StableBTreeMap::init(mem(MEM_FX)));
 
     // ── Состояние в heap: сбрасывается при обновлении, это допустимо ──
     /// Пользователи с незавершённым выпуском (защита от реентерабельности).
     static IN_FLIGHT: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
     /// (час от эпохи, число регистраций в этом часе).
     static REG_WINDOW: RefCell<(u64, u32)> = const { RefCell::new((0, 0)) };
+    /// Идёт обновление курсов (не запускать второе параллельно).
+    static FX_BUSY: RefCell<bool> = const { RefCell::new(false) };
+    /// Когда последний раз запускали обновление курсов (нс).
+    static FX_LAST_RUN: RefCell<u64> = const { RefCell::new(0) };
 }
 
 fn mem(id: MemoryId) -> Memory {
@@ -250,6 +267,16 @@ fn settle(user: &mut User, now: u64, cap_ns: u64) -> u64 {
 
 fn start_timer() {
     ic_cdk_timers::set_timer_interval(TIMER_PERIOD, || async {
+        // Сначала свежие курсы для сохранённых стран (раз в сутки), потом шаг
+        // регулятора — чтобы медиана корзин считалась по сегодняшним курсам.
+        let now = time();
+        let stale: Vec<String> = fx_currencies_in_use()
+            .into_iter()
+            .filter(|cur| fx_get(cur).is_none_or(|r| now.saturating_sub(r.fetched_at) >= FX_AUTO_INTERVAL_NS))
+            .collect();
+        if !stale.is_empty() {
+            let _ = refresh_fx(stale).await;
+        }
         // Шаг регулятора не чаще tick_interval_secs; ошибка «рано» — норма.
         let _ = regulator_tick(time(), false);
     });
@@ -626,8 +653,17 @@ fn validate_country(c: &CountryInput) -> Result<(), String> {
 /// Скачок больше `max_basket_jump_ppm` отклоняется без `force` — защита от опечаток.
 #[update(guard = "require_admin")]
 fn oracle_upsert_country(input: CountryInput, force: bool) -> Result<CountryView, String> {
-    validate_country(&input)?;
+    let mut input = input;
     let now = time();
+    // Курс берётся из канистры (XRC), а не из рук администратора. Ручной курс
+    // принимается, только если свежего курса из XRC нет (валюта не поддерживается).
+    input.currency = input.currency.trim().to_uppercase();
+    match fx_get(&input.currency) {
+        Some(r) if now.saturating_sub(r.fetched_at) <= FX_MAX_AGE_NS => input.local_per_usd_micro = r.local_per_usd_micro,
+        _ if input.local_per_usd_micro > 0 => {}
+        _ => return Err(format!("Нет курса {}: нажмите «Обновить курсы»", input.currency)),
+    }
+    validate_country(&input)?;
     let p = params();
     let new_usd = basket_usd_micro(input.basket_local_milli, input.local_per_usd_micro).unwrap_or(0);
     let existing = COUNTRIES.with(|c| c.borrow().get(&input.code));
@@ -697,6 +733,130 @@ fn get_oracle() -> OracleView {
         history: history_vec().into_iter().filter(|(d, _)| *d >= from_day).collect(),
         newest_update_at: newest,
     }
+}
+
+// ───────────────────────────── Курсы валют (XRC) ─────────────────────────────
+
+fn xrc_id() -> Principal {
+    config().xrc.unwrap_or_else(|| Principal::from_text(xrc::XRC_MAINNET).expect("XRC id"))
+}
+
+fn fx_get(currency: &str) -> Option<FxRate> {
+    FX_RATES.with(|f| f.borrow().get(&currency.to_string()))
+}
+
+fn fx_currencies_in_use() -> Vec<String> {
+    let set: BTreeSet<String> = countries().into_iter().map(|c| c.currency).collect();
+    set.into_iter().collect()
+}
+
+/// Сбрасывает флаг занятости при любом выходе (включая trap в callback).
+struct FxBusyGuard;
+impl FxBusyGuard {
+    fn new() -> Result<Self, String> {
+        FX_BUSY.with(|b| {
+            if *b.borrow() {
+                return Err("Курсы уже обновляются, подождите".to_string());
+            }
+            *b.borrow_mut() = true;
+            Ok(FxBusyGuard)
+        })
+    }
+}
+impl Drop for FxBusyGuard {
+    fn drop(&mut self) {
+        FX_BUSY.with(|b| *b.borrow_mut() = false);
+    }
+}
+
+/// Запросить курсы у XRC параллельно, сохранить и применить к странам.
+async fn refresh_fx(currencies: Vec<String>) -> Result<Vec<FxResult>, String> {
+    let _busy = FxBusyGuard::new()?;
+    let now = time();
+    FX_LAST_RUN.with(|t| *t.borrow_mut() = now);
+    let xrc = xrc_id();
+    let futures = currencies.iter().map(|cur| xrc::fetch(xrc, cur, now));
+    let answers = futures::future::join_all(futures).await;
+
+    let fetched_at = time();
+    let mut results = Vec::with_capacity(currencies.len());
+    let mut changed = false;
+    for (cur, answer) in currencies.into_iter().zip(answers) {
+        match answer {
+            Ok(q) => {
+                let rate = FxRate {
+                    currency: cur.clone(),
+                    local_per_usd_micro: q.local_per_usd_micro,
+                    forex_timestamp: q.forex_timestamp,
+                    sources: q.sources,
+                    fetched_at,
+                };
+                FX_RATES.with(|f| f.borrow_mut().insert(cur.clone(), rate.clone()));
+                // Курс — рыночные данные: применяем к странам без проверки скачка.
+                // updated_at страны не трогаем — он отражает свежесть корзины.
+                let codes: Vec<String> =
+                    countries().into_iter().filter(|c| c.currency == cur).map(|c| c.code).collect();
+                for code in codes {
+                    COUNTRIES.with(|c| {
+                        let mut map = c.borrow_mut();
+                        if let Some(mut country) = map.get(&code) {
+                            if basket_usd_micro(country.basket_local_milli, rate.local_per_usd_micro).is_some() {
+                                country.local_per_usd_micro = rate.local_per_usd_micro;
+                                map.insert(code, country);
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+                results.push(FxResult { currency: cur, rate: Some(rate), error: None });
+            }
+            Err(e) => {
+                // Ошибка — оставляем прошлый курс (если был) и сообщаем причину.
+                let previous = fx_get(&cur);
+                results.push(FxResult { currency: cur, rate: previous, error: Some(e) });
+            }
+        }
+    }
+    if changed {
+        snapshot_oracle(fetched_at);
+    }
+    Ok(results)
+}
+
+/// Обновить курсы указанных валют из XRC (кнопка «Обновить курсы»).
+#[update(guard = "require_admin")]
+async fn admin_refresh_fx(currencies: Vec<String>) -> Result<Vec<FxResult>, String> {
+    let mut list: Vec<String> = currencies.iter().map(|c| c.trim().to_uppercase()).collect();
+    list.sort();
+    list.dedup();
+    list.retain(|c| c != "USD");
+    if list.is_empty() {
+        return Err("Не указаны валюты".into());
+    }
+    if list.len() > FX_MAX_CURRENCIES {
+        return Err(format!("Не больше {FX_MAX_CURRENCIES} валют за раз"));
+    }
+    if let Some(bad) = list.iter().find(|c| c.len() != 3 || !c.chars().all(|ch| ch.is_ascii_uppercase())) {
+        return Err(format!("Код валюты «{bad}»: 3 латинские буквы"));
+    }
+    let now = time();
+    let last = FX_LAST_RUN.with(|t| *t.borrow());
+    if last != 0 && now.saturating_sub(last) < FX_MANUAL_COOLDOWN_NS {
+        return Err("Курсы обновлялись меньше минуты назад".into());
+    }
+    refresh_fx(list).await
+}
+
+#[query]
+fn get_fx_rates() -> Vec<FxRate> {
+    FX_RATES.with(|f| f.borrow().iter().map(|e| e.value().clone()).collect())
+}
+
+/// Сменить канистру курсов (на случай миграции XRC; в тестах — заглушка).
+#[update(guard = "require_owner")]
+fn owner_set_xrc(xrc: Option<Principal>) -> Result<(), String> {
+    update_config(|c| c.xrc = xrc);
+    Ok(())
 }
 
 // ───────────────────────────── Регулятор ─────────────────────────────

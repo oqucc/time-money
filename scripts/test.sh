@@ -19,9 +19,10 @@ echo "→ Unit-тесты"
 cargo test -p time_core
 
 echo "→ Сборка wasm"
-cargo build -p time_core --release --target wasm32-unknown-unknown
+cargo build -p time_core -p mock_xrc --release --target wasm32-unknown-unknown
 
 export TIME_CORE_WASM="$PWD/target/wasm32-unknown-unknown/release/time_core.wasm"
+export MOCK_XRC_WASM="$PWD/target/wasm32-unknown-unknown/release/mock_xrc.wasm"
 export LEDGER_WASM="$PWD/$LEDGER_GZ"
 export POCKET_IC_BIN="${POCKET_IC_BIN:-$(command -v pocket-ic || true)}"
 if [[ -z "$POCKET_IC_BIN" ]]; then

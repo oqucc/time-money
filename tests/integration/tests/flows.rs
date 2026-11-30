@@ -336,3 +336,115 @@ fn anonymous_owner_is_rejected_at_install() {
     let r = pic.reinstall_canister(core, wasm("TIME_CORE_WASM"), encode_one(anon).unwrap(), Some(owner()));
     assert!(r.is_err(), "установка с анонимным владельцем должна падать");
 }
+
+// ───────────────────────────── Курсы валют (XRC) ─────────────────────────────
+
+fn install_mock_xrc(env: &Env) -> Principal {
+    let xrc = env.pic.create_canister_with_settings(Some(owner()), None);
+    env.pic.add_cycles(xrc, 10_000_000_000_000);
+    env.pic.install_canister(xrc, wasm("MOCK_XRC_WASM"), encode_args(()).unwrap(), Some(owner()));
+    let r: Result<(), String> = env.update(owner(), "owner_set_xrc", encode_one(Some(xrc)).unwrap());
+    r.unwrap();
+    xrc
+}
+
+fn refresh_fx(env: &Env, who: Principal, currencies: &[&str]) -> Result<Vec<FxResult>, String> {
+    let list: Vec<String> = currencies.iter().map(|c| c.to_string()).collect();
+    env.update(who, "admin_refresh_fx", encode_one(list).unwrap())
+}
+
+fn country_input(code: &str, currency: &str, basket_milli: u64, fx_micro: u64) -> CountryInput {
+    CountryInput {
+        code: code.into(),
+        name: format!("Страна {code}"),
+        currency: currency.into(),
+        basket_local_milli: basket_milli,
+        local_per_usd_micro: fx_micro,
+        period: "2026-11".into(),
+        source_url: String::new(),
+        source_sha256: String::new(),
+    }
+}
+
+#[test]
+fn fx_from_exchange_rate_canister() {
+    let env = setup();
+    let xrc = install_mock_xrc(&env);
+
+    // Не администратор не может тратить циклы канистры на XRC.
+    let denied = env.pic.update_call(env.core, alice(), "admin_refresh_fx", encode_one(vec!["MXN".to_string()]).unwrap());
+    assert!(denied.is_err(), "обновление курсов доступно только администратору");
+
+    // Без курса и без ручного значения страну сохранить нельзя.
+    let r: Result<CountryView, String> =
+        env.update(owner(), "oracle_upsert_country", encode_args((country_input("MX", "MXN", 2_594_390, 0), false)).unwrap());
+    assert!(r.unwrap_err().contains("Обновить курсы"));
+
+    // MXN — сразу; BRL — через откат на вчерашние форекс-данные; XXX — неизвестна.
+    let res = refresh_fx(&env, owner(), &["mxn", "BRL", "XXX", "USD", "MXN"]).unwrap();
+    assert_eq!(res.len(), 3, "дубликаты и USD отброшены");
+    let by = |c: &str| res.iter().find(|r| r.currency == c).unwrap().clone();
+    assert_eq!(by("MXN").rate.unwrap().local_per_usd_micro, 19_659_800);
+    assert_eq!(by("MXN").rate.unwrap().sources, 7);
+    assert_eq!(by("BRL").rate.unwrap().local_per_usd_micro, 5_868_000);
+    assert!(by("XXX").error.unwrap().contains("вручную"));
+
+    // Курс подставляется канистрой: присланный администратором игнорируется.
+    let r: Result<CountryView, String> = env.update(
+        owner(),
+        "oracle_upsert_country",
+        encode_args((country_input("MX", "MXN", 2_594_390, 1_000_000), false)).unwrap(),
+    );
+    let view = r.unwrap();
+    assert_eq!(view.country.local_per_usd_micro, 19_659_800);
+    approx(view.basket_usd_micro, 131_964_000, 1_000); // 2594.39 / 19.6598 ≈ $131.96
+
+    // Валюта, которой нет в XRC: принимается ручной курс.
+    let r: Result<CountryView, String> = env.update(
+        owner(),
+        "oracle_upsert_country",
+        encode_args((country_input("XX", "XXX", 100_000, 2_000_000), false)).unwrap(),
+    );
+    assert_eq!(r.unwrap().basket_usd_micro, 50_000_000);
+
+    // Частые нажатия не сжигают циклы.
+    assert!(refresh_fx(&env, owner(), &["MXN"]).unwrap_err().contains("меньше минуты"));
+
+    // Новый курс применяется к уже сохранённой стране без пометки «корзина обновлена».
+    let before: OracleView = env.query(owner(), "get_oracle", encode_args(()).unwrap());
+    let mx_before = before.countries.iter().find(|c| c.country.code == "MX").unwrap().country.clone();
+    env.pic.update_call(xrc, owner(), "set_rate", encode_args(("MXN".to_string(), 20_000_000_000u64)).unwrap()).unwrap();
+    env.advance(Duration::from_secs(61));
+    refresh_fx(&env, owner(), &["MXN"]).unwrap();
+    let after: OracleView = env.query(owner(), "get_oracle", encode_args(()).unwrap());
+    let mx = after.countries.iter().find(|c| c.country.code == "MX").unwrap();
+    assert_eq!(mx.country.local_per_usd_micro, 20_000_000);
+    assert_eq!(mx.country.updated_at, mx_before.updated_at);
+    approx(mx.basket_usd_micro, 129_719_500, 1_000);
+
+    let rates: Vec<FxRate> = env.query(owner(), "get_fx_rates", encode_args(()).unwrap());
+    assert_eq!(rates.len(), 2);
+}
+
+#[test]
+fn fx_refreshes_daily_by_timer() {
+    let env = setup();
+    let xrc = install_mock_xrc(&env);
+    refresh_fx(&env, owner(), &["TRY"]).unwrap();
+    let r: Result<CountryView, String> =
+        env.update(owner(), "oracle_upsert_country", encode_args((country_input("TR", "TRY", 9_506_000, 0), false)).unwrap());
+    approx(r.unwrap().basket_usd_micro, 188_350_000, 100_000);
+
+    env.pic.update_call(xrc, owner(), "set_rate", encode_args(("TRY".to_string(), 51_000_000_000u64)).unwrap()).unwrap();
+    // Через сутки таймер (раз в час) сам обновляет курсы валют сохранённых стран.
+    for _ in 0..25 {
+        env.advance(HOUR);
+    }
+    for _ in 0..5 {
+        env.pic.tick();
+    }
+    let rates: Vec<FxRate> = env.query(owner(), "get_fx_rates", encode_args(()).unwrap());
+    assert_eq!(rates[0].local_per_usd_micro, 51_000_000);
+    let oracle: OracleView = env.query(owner(), "get_oracle", encode_args(()).unwrap());
+    assert_eq!(oracle.countries[0].country.local_per_usd_micro, 51_000_000);
+}

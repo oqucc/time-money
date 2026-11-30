@@ -275,7 +275,7 @@ function BasketTable({ data }: { data: AppData }) {
                     </td>
                     <td className="num">{milli(c.basket_local_milli, lang, c.currency)}</td>
                     <td className="num">{usd(basket_usd_micro, lang)}</td>
-                    <td>{c.period}</td>
+                    <td>{c.period || dateOnly(c.updated_at, lang)}</td>
                     <td>
                       {c.source_url ? (
                         <a href={c.source_url} target="_blank" rel="noopener noreferrer">
