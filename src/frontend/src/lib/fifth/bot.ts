@@ -97,10 +97,18 @@ function determinize(g: Game, pi: 0 | 1, rand: () => number): Game {
   return c;
 }
 
+/** Шум в быстрых ходах при доигрывании. Прогон: без шума бот сильнее. */
+const ROLLOUT_NOISE = 0;
+
+/**
+ * Уровни подобраны прогоном (01.12.2026):
+ * «Новичок» проигрывает «Любителю» ~64% партий; «Мастер» выигрывает у «Любителя» ~56%.
+ * Глубокий просчёт (8 ходов) оказался хуже: случайные карты на длинной дистанции дают больше шума, чем пользы.
+ */
 const SETTINGS: Record<Level, { budgetMs: number; depth: number }> = {
   easy: { budgetMs: 0, depth: 0 },
-  medium: { budgetMs: 350, depth: 4 },
-  hard: { budgetMs: 1200, depth: 8 },
+  medium: { budgetMs: 0, depth: 0 },
+  hard: { budgetMs: 1000, depth: 2 },
 };
 
 export type BotOptions = { level: Level; budgetMs?: number; maxSamples?: number; seed?: number; depth?: number };
@@ -112,6 +120,7 @@ export function chooseAction(real: Game, opt: BotOptions): Action {
   // чтобы даже быстрая оценка не могла подсмотреть верхнюю карту колоды.
   const g = determinize(real, pi, rand);
   if (opt.level === "easy") return greedyAction(g, true, 6, rand);
+  if (opt.level === "medium") return greedyAction(g, true, 0, rand);
 
   const cfg = SETTINGS[opt.level];
   const acts = legalActions(g);
@@ -122,11 +131,11 @@ export function chooseAction(real: Game, opt: BotOptions): Action {
   alive = alive.slice(0, 8);
 
   const budget = opt.budgetMs ?? cfg.budgetMs;
-  const maxSamples = opt.maxSamples ?? 100000;
+  const maxSamples = opt.maxSamples ?? (budget > 0 ? 100000 : 30);
   const start = Date.now();
   let samples = 0;
   let nextCut = 6;
-  while (samples < maxSamples && (budget === 0 ? samples < 30 : Date.now() - start < budget)) {
+  while (samples < maxSamples && (budget > 0 ? Date.now() - start < budget : true)) {
     const seed = Math.floor(rand() * 2 ** 32);
     for (const x of alive) {
       // Одна и та же скрытая раздача для всех кандидатов — сравнение честнее.
@@ -136,7 +145,7 @@ export function chooseAction(real: Game, opt: BotOptions): Action {
       let switches = act(c, x.a) ? 1 : 0;
       const depth = opt.depth ?? cfg.depth;
       while (c.winner === -1 && switches < depth * 2) {
-        if (act(c, greedyAction(c, false, 4, r))) switches++;
+        if (act(c, greedyAction(c, false, ROLLOUT_NOISE, r))) switches++;
       }
       x.sum += evaluate(c, pi);
       x.n++;

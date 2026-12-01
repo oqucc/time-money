@@ -6,9 +6,9 @@ import { ElementIcon } from "./ElementIcon";
 import { CardBackFifth, FifthCard } from "./FifthCard";
 
 const LEVELS: { id: Level; name: string; about: string }[] = [
-  { id: "easy", name: "Новичок", about: "Ходит по первому впечатлению" },
-  { id: "medium", name: "Любитель", about: "Просчитывает несколько ходов вперёд" },
-  { id: "hard", name: "Мастер", about: "Просчитывает глубже и дольше думает" },
+  { id: "easy", name: "Новичок", about: "Выбирает ход по первому впечатлению и ошибается" },
+  { id: "medium", name: "Любитель", about: "Без ошибок выбирает лучший ход на сейчас" },
+  { id: "hard", name: "Мастер", about: "Просчитывает ответ соперника по сотням раздач" },
 ];
 
 const P = DEFAULT_PARAMS;

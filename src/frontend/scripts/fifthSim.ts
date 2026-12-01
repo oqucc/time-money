@@ -41,7 +41,7 @@ for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) for (let i = 0; i < N; i
       act(g, a);
       continue;
     }
-    const act0 = useMc ? chooseAction(g, { level: "medium", budgetMs: 0, maxSamples: Number(process.env.SAMPLES ?? 24), depth: process.env.DEPTH ? Number(process.env.DEPTH) : undefined, seed: seed++ }) : greedyAction(g, true, 0);
+    const act0 = useMc ? chooseAction(g, { level: "hard", budgetMs: 0, maxSamples: Number(process.env.SAMPLES ?? 60), depth: process.env.DEPTH ? Number(process.env.DEPTH) : undefined, seed: seed++ }) : greedyAction(g, true, 0);
     const id = g.p[pi].hand[act0.idx];
     if (act0.kind === "play") plays.push([pi, id]); else discarded[id]++;
     act(g, act0);
