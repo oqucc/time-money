@@ -1574,11 +1574,11 @@ button.pcard:hover {
   text-align: left;
 }
 
-button.ofc-row-cards {
+.ofc-row-cards.is-target {
   cursor: pointer;
 }
 
-button.ofc-row-cards:hover {
+.ofc-row-cards.is-target:hover {
   background: rgba(212, 166, 74, 0.07);
 }
 
@@ -2269,4 +2269,17 @@ button.ofc-row-cards:hover {
   .practice-thinking {
     animation: none;
   }
+}
+
+.ofc-slot-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ofc-slot-btn:focus-visible {
+  outline: 2px solid var(--brass-hi);
+  outline-offset: 2px;
 }

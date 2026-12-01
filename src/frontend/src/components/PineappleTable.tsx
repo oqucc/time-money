@@ -71,11 +71,40 @@ export function RowView({
         <PlayingCard key={c} id={c} size={size} />
       ))}
       {(draft ?? []).map((c) => (
-        <PlayingCard key={c} id={c} size={size} draft onClick={onDraftCard ? () => onDraftCard(c) : undefined} />
+        <PlayingCard
+          key={c}
+          id={c}
+          size={size}
+          draft
+          onClick={
+            onDraftCard
+              ? (e?: { stopPropagation: () => void }) => {
+                  e?.stopPropagation();
+                  onDraftCard(c);
+                }
+              : undefined
+          }
+        />
       ))}
-      {Array.from({ length: empty }, (_, i) => (
-        <EmptySlot key={`e${i}`} size={size} active={target} />
-      ))}
+      {Array.from({ length: empty }, (_, i) =>
+        onRow && target && i === 0 ? (
+          // Кнопка — только первое пустое место: одна остановка табуляции на ряд, без вложенных кнопок.
+          <button
+            key="slot"
+            type="button"
+            className="ofc-slot-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRow();
+            }}
+            aria-label={`${lang === "ru" ? "Положить в ряд" : "Place into"}: ${rowTitle(row, lang)}`}
+          >
+            <EmptySlot size={size} active />
+          </button>
+        ) : (
+          <EmptySlot key={`e${i}`} size={size} active={target} />
+        ),
+      )}
     </>
   );
   return (
@@ -86,9 +115,10 @@ export function RowView({
         {roy > 0 && <small className="royalty">+{roy}</small>}
       </div>
       {onRow && target ? (
-        <button type="button" className="ofc-row-cards is-target" onClick={onRow} aria-label={`${lang === "ru" ? "Положить в ряд" : "Place into"}: ${rowTitle(row, lang)}`}>
+        // Клик по любому месту ряда — для мыши и пальца; для клавиатуры — кнопка на пустом месте.
+        <div className="ofc-row-cards is-target" onClick={onRow}>
           {body}
-        </button>
+        </div>
       ) : (
         <div className="ofc-row-cards">{body}</div>
       )}
