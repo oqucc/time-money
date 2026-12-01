@@ -9,6 +9,8 @@ import { useI18n } from "../lib/i18n";
 import { dateTime, parseScaled, timeString, tokens } from "../lib/format";
 import { PineappleTable, HandResult } from "../components/PineappleTable";
 import { LEVEL_NAME, PracticeTable } from "../components/PracticeTable";
+import { FifthPractice } from "../components/fifth/FifthPractice";
+import { ElementIcon } from "../components/fifth/ElementIcon";
 import type { Level } from "../lib/ofcBot";
 
 type Props = { identity: Identity; data: AppData; refresh: () => Promise<void> };
@@ -26,6 +28,7 @@ export function Games({ identity, data, refresh }: Props) {
   const [history, setHistory] = useState<HandRecord[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [practice, setPractice] = useState<Level | null>(null);
+  const [fifth, setFifth] = useState(false);
 
   const load = useCallback(async () => {
     if (!game) return;
@@ -74,6 +77,13 @@ export function Games({ identity, data, refresh }: Props) {
     }
   };
 
+  if (fifth) {
+    return (
+      <main className="games">
+        <FifthPractice onExit={() => setFifth(false)} />
+      </main>
+    );
+  }
   if (practice) {
     return (
       <main className="games">
@@ -86,6 +96,7 @@ export function Games({ identity, data, refresh }: Props) {
       <main className="games">
         <p className="muted">{L("Игра на ставки ещё не развёрнута в этой сети.", "Staked play is not deployed on this network yet.")}</p>
         <PracticeBlock lang={lang} onStart={setPractice} />
+        <FifthBlock onStart={() => setFifth(true)} />
       </main>
     );
   }
@@ -200,6 +211,7 @@ export function Games({ identity, data, refresh }: Props) {
       </div>
 
       <PracticeBlock lang={lang} onStart={setPractice} disabled={!!table} />
+      <FifthBlock onStart={() => setFifth(true)} disabled={!!table} />
 
       <Rules lang={lang} fee={s.fee_per_player_e8s} moveSecs={Number(s.move_secs)} bankSecs={Number(s.time_bank_secs)} buyin={s.buyin_points} />
 
@@ -454,6 +466,31 @@ function PracticeBlock({ lang, onStart, disabled }: { lang: "ru" | "en"; onStart
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+/** «5-й элемент»: карточная дуэль стихий, пока — тренировка с ИИ. */
+function FifthBlock({ onStart, disabled }: { onStart: () => void; disabled?: boolean }) {
+  return (
+    <section className="admin-block" aria-labelledby="g-fifth">
+      <h2 id="g-fifth" className="section-title">
+        5-й элемент <span className="badge">новая игра · тренировка</span>
+      </h2>
+      <p className="muted">
+        Дуэль башен четырёх стихий: огонь, вода, воздух, земля. Пятая стихия — Время: каждые два хода оно приносит случайное событие. Пока — только против
+        ИИ, без ставок.
+      </p>
+      <p className="fifth-elements" aria-hidden="true">
+        {([0, 1, 2, 3, 4] as const).map((e) => (
+          <span key={e} className={`el-${e}`}>
+            <ElementIcon el={e} size={22} />
+          </span>
+        ))}
+      </p>
+      <button className="btn btn-primary" onClick={onStart} disabled={disabled}>
+        Играть с ИИ
+      </button>
     </section>
   );
 }

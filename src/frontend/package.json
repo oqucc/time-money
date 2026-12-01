@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "npm run bindings && tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:bot": "node scripts/run-bot-sim.mjs --check",
+    "test:bot": "node scripts/run-bot-sim.mjs --check && node scripts/run-bot-sim.mjs --fifth-check",
     "sim:bot": "node scripts/run-bot-sim.mjs"
   },
   "dependencies": {
