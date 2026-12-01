@@ -8,6 +8,8 @@ import { useToast } from "../lib/hooks";
 import { useI18n } from "../lib/i18n";
 import { dateTime, parseScaled, timeString, tokens } from "../lib/format";
 import { PineappleTable, HandResult } from "../components/PineappleTable";
+import { LEVEL_NAME, PracticeTable } from "../components/PracticeTable";
+import type { Level } from "../lib/ofcBot";
 
 type Props = { identity: Identity; data: AppData; refresh: () => Promise<void> };
 
@@ -23,6 +25,7 @@ export function Games({ identity, data, refresh }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [history, setHistory] = useState<HandRecord[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [practice, setPractice] = useState<Level | null>(null);
 
   const load = useCallback(async () => {
     if (!game) return;
@@ -71,10 +74,18 @@ export function Games({ identity, data, refresh }: Props) {
     }
   };
 
+  if (practice) {
+    return (
+      <main className="games">
+        <PracticeTable level={practice} lang={lang} onExit={() => setPractice(null)} />
+      </main>
+    );
+  }
   if (!gameCanisterId || !game) {
     return (
-      <main className="center-msg">
-        <p>{L("Игра ещё не развёрнута в этой сети.", "The game is not deployed on this network yet.")}</p>
+      <main className="games">
+        <p className="muted">{L("Игра на ставки ещё не развёрнута в этой сети.", "Staked play is not deployed on this network yet.")}</p>
+        <PracticeBlock lang={lang} onStart={setPractice} />
       </main>
     );
   }
@@ -187,6 +198,8 @@ export function Games({ identity, data, refresh }: Props) {
           <JoinByCode busy={busy !== null || !verified || !!table} lang={lang} onJoin={(code) => run("code", async () => void unwrap(await game.join_private(code)))} />
         </section>
       </div>
+
+      <PracticeBlock lang={lang} onStart={setPractice} disabled={!!table} />
 
       <Rules lang={lang} fee={s.fee_per_player_e8s} moveSecs={Number(s.move_secs)} bankSecs={Number(s.time_bank_secs)} buyin={s.buyin_points} />
 
@@ -408,5 +421,39 @@ function Rules({ lang, fee, moveSecs, bankSecs, buyin }: { lang: "ru" | "en"; fe
         </div>
       )}
     </details>
+  );
+}
+
+/** Тренировка с ИИ: бесплатно, без ставок, доступна всем, бот работает в браузере. */
+function PracticeBlock({ lang, onStart, disabled }: { lang: "ru" | "en"; onStart: (l: Level) => void; disabled?: boolean }) {
+  const L = (ru: string, en: string) => (lang === "ru" ? ru : en);
+  const levels: Level[] = ["easy", "medium", "hard"];
+  const about: Record<Level, [string, string]> = {
+    easy: ["Ходит по первому впечатлению и ошибается", "Plays on first impressions and makes mistakes"],
+    medium: ["Прикидывает сотни вариантов доигрывания", "Weighs hundreds of possible run-outs"],
+    hard: ["Перебирает тысячи вариантов, думает дольше", "Weighs thousands of run-outs, thinks longer"],
+  };
+  return (
+    <section className="admin-block practice" aria-labelledby="g-practice">
+      <h2 id="g-practice" className="section-title">
+        {L("Тренировка с ИИ", "Practice vs AI")}
+      </h2>
+      <p className="muted">
+        {L(
+          "Бесплатно и без ставок. ИИ работает прямо в вашем браузере и видит только то, что видел бы человек: свои карты и открытую раскладку соперника. Победы над ИИ не идут в рейтинг и не дают наград.",
+          "Free, no stakes. The AI runs in your browser and sees only what a person would: its own cards and the opponent's open board. Wins against the AI are not rated and earn no rewards.",
+        )}
+      </p>
+      <ul className="practice-levels">
+        {levels.map((lv) => (
+          <li key={lv}>
+            <button className="btn btn-secondary practice-level" disabled={disabled} onClick={() => onStart(lv)}>
+              <b>{LEVEL_NAME[lv][lang === "ru" ? 0 : 1]}</b>
+              <small>{about[lv][lang === "ru" ? 0 : 1]}</small>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

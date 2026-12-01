@@ -48,5 +48,6 @@ jobs:
           cache-dependency-path: src/frontend/package-lock.json
       - run: npm --prefix src/frontend ci
       - run: npm --prefix src/frontend run build
+      - run: npm --prefix src/frontend run test:bot
       - name: Dev-вход вырезан из продакшен-сборки
         run: "! grep -l 'get(\"dev\")' src/frontend/dist/assets/*.js"

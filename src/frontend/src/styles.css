@@ -2199,3 +2199,74 @@ button.ofc-row-cards:hover {
 .terms-editor .cell {
   max-width: 120px;
 }
+
+/* ───────────── Тренировка с ИИ ───────────── */
+
+.practice-levels {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.practice-level {
+  width: 100%;
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  text-align: left;
+  padding: 12px 14px;
+  height: auto;
+}
+
+.practice-level small {
+  font-weight: 400;
+  color: var(--text-3);
+  white-space: normal;
+}
+
+.practice-score {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  margin-left: auto;
+  font: 600 20px/1 var(--display);
+}
+
+.practice-score .is-win {
+  color: var(--brass-hi);
+}
+
+.practice-score .is-loss {
+  color: var(--danger);
+}
+
+.practice-score small {
+  font: 400 12px/1 var(--body);
+}
+
+.practice-hand {
+  flex-wrap: wrap;
+}
+
+.practice-thinking {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brass-hi);
+  animation: practice-pulse 1s ease-in-out infinite;
+}
+
+@keyframes practice-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .practice-thinking {
+    animation: none;
+  }
+}

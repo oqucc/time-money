@@ -42,7 +42,7 @@ function Timer({ seat, offsetMs, total, lang }: { seat: SeatView; offsetMs: numb
   );
 }
 
-function RowView({
+export function RowView({
   row,
   cards,
   draft,
