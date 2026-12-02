@@ -2629,3 +2629,44 @@ button.fcard:focus-visible { outline: 2px solid var(--brass-hi); outline-offset:
 @media (hover: none) {
   .kbd-hint { display: none; }
 }
+
+/* ───────────── 5-й элемент: галерея и карта в журнале ───────────── */
+
+.fifth-block-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 0; }
+
+.fifth-gallery { margin-top: 8px; }
+.fifth-filter { display: flex; flex-wrap: wrap; gap: 6px; }
+.fifth-filter .chip { display: inline-flex; align-items: center; gap: 5px; }
+.fifth-gallery-group { display: grid; gap: 8px; }
+.fifth-gallery-head { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font: 600 18px/1.2 var(--display); }
+.fifth-gallery-head span { color: var(--text); }
+.fifth-gallery-head small { color: var(--text-3); font: 400 14px/1 var(--body); }
+.fifth-gallery-about { margin: 0; max-width: 62ch; }
+.fifth-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.fifth-gallery-grid .fcard { min-height: 160px; }
+.fevent { border-style: dashed; border-top-style: solid; }
+
+.card-ref { position: relative; display: inline; }
+.card-ref-name {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+.card-ref-pop {
+  position: absolute;
+  z-index: 40;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: 170px;
+  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.5));
+}
+.card-ref-pop .fcard { background: var(--bg-deep); background-image: linear-gradient(180deg, color-mix(in srgb, var(--c) 18%, var(--bg-deep)), var(--bg-deep) 60%); }

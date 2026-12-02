@@ -4,6 +4,7 @@ import { CARDS, EL_GEN, EL_NAME, EVENTS, type Base } from "../../lib/fifth/cards
 import { act, canAfford, cloneGame, costOf, DEFAULT_PARAMS, newGame, type Action, type Game, type LogEntry } from "../../lib/fifth/engine";
 import { ElementIcon } from "./ElementIcon";
 import { CardBackFifth, FifthCard } from "./FifthCard";
+import { FifthGallery } from "./FifthGallery";
 
 const LEVELS: { id: Level; name: string; about: string }[] = [
   { id: "easy", name: "Новичок", about: "Выбирает ход по первому впечатлению и ошибается" },
@@ -49,17 +50,46 @@ function useFifthBot() {
     });
 }
 
-function logText(e: LogEntry): string {
+/** Название карты в журнале: наведите или нажмите — покажется сама карта. */
+function CardRef({ id }: { id: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="card-ref" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
+      <button type="button" className="card-ref-name" aria-expanded={open} onClick={() => setOpen((o) => !o)} onBlur={() => setOpen(false)}>
+        «{CARDS[id].name}»
+      </button>
+      {open && (
+        <span className="card-ref-pop" role="tooltip">
+          <FifthCard card={CARDS[id]} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+function LogLine({ e }: { e: LogEntry }) {
   const who = (p: 0 | 1) => (p === 0 ? "Вы" : "ИИ");
   switch (e.t) {
     case "play":
-      return `${who(e.p)}: ${e.free ? "«Случай» разыграл" : "сыграл"} «${CARDS[e.card].name}»`;
+      return (
+        <>
+          {who(e.p)}: {e.free ? "«Случай» разыграл" : "сыграл"} <CardRef id={e.card} />
+        </>
+      );
     case "discard":
-      return `${who(e.p)}: сбросил «${CARDS[e.card].name}»`;
+      return (
+        <>
+          {who(e.p)}: сбросил <CardRef id={e.card} />
+        </>
+      );
     case "event":
-      return `Событие: ${EVENTS[e.ev].name} — ${EVENTS[e.ev].text}`;
+      return (
+        <>
+          Событие: <b>{EVENTS[e.ev].name}</b> — {EVENTS[e.ev].text}
+        </>
+      );
     case "skip":
-      return `${who(e.p)}: пропуск хода`;
+      return <>{who(e.p)}: пропуск хода</>;
   }
 }
 
@@ -67,6 +97,7 @@ export function FifthPractice({ onExit }: { onExit: () => void }) {
   const [level, setLevel] = useState<Level>("medium");
   const [g, setG] = useState<Game | null>(null);
   const [score, setScore] = useState({ win: 0, loss: 0 });
+  const [gallery, setGallery] = useState(false);
 
   const start = (el: Base) => {
     const rand = cryptoRand();
@@ -93,6 +124,12 @@ export function FifthPractice({ onExit }: { onExit: () => void }) {
           Разрушьте башню соперника, достройте свою до {P.towerWin} или соберите Квинтэссенцию — по {P.quintWin} эссенции каждой из четырёх стихий. Каждые
           два хода Время приносит случайное событие.
         </p>
+        <p>
+          <button type="button" className="btn btn-quiet" aria-expanded={gallery} onClick={() => setGallery((v) => !v)}>
+            {gallery ? "Скрыть карты" : "Посмотреть все карты и события"}
+          </button>
+        </p>
+        {gallery && <FifthGallery />}
         <h2 className="section-title">Соперник</h2>
         <div className="fifth-levels" role="radiogroup" aria-label="Уровень ИИ">
           {LEVELS.map((l) => (
@@ -235,7 +272,9 @@ function Board({
         </div>
         <ul className="fifth-log">
           {recent.map((e, i) => (
-            <li key={g.log.length - i}>{logText(e)}</li>
+            <li key={g.log.length - i}>
+              <LogLine e={e} />
+            </li>
           ))}
         </ul>
       </div>

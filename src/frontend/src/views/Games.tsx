@@ -10,6 +10,7 @@ import { dateTime, parseScaled, timeString, tokens } from "../lib/format";
 import { PineappleTable, HandResult } from "../components/PineappleTable";
 import { LEVEL_NAME, PracticeTable } from "../components/PracticeTable";
 import { FifthPractice } from "../components/fifth/FifthPractice";
+import { FifthGallery } from "../components/fifth/FifthGallery";
 import { ElementIcon } from "../components/fifth/ElementIcon";
 import type { Level } from "../lib/ofcBot";
 
@@ -472,6 +473,7 @@ function PracticeBlock({ lang, onStart, disabled }: { lang: "ru" | "en"; onStart
 
 /** «5-й элемент»: карточная дуэль стихий, пока — тренировка с ИИ. */
 function FifthBlock({ onStart, disabled }: { onStart: () => void; disabled?: boolean }) {
+  const [cards, setCards] = useState(false);
   return (
     <section className="admin-block" aria-labelledby="g-fifth">
       <h2 id="g-fifth" className="section-title">
@@ -488,9 +490,15 @@ function FifthBlock({ onStart, disabled }: { onStart: () => void; disabled?: boo
           </span>
         ))}
       </p>
-      <button className="btn btn-primary" onClick={onStart} disabled={disabled}>
-        Играть с ИИ
-      </button>
+      <p className="fifth-block-actions">
+        <button className="btn btn-primary" onClick={onStart} disabled={disabled}>
+          Играть с ИИ
+        </button>
+        <button className="btn btn-quiet" aria-expanded={cards} onClick={() => setCards((v) => !v)}>
+          {cards ? "Скрыть карты" : "Все карты и события"}
+        </button>
+      </p>
+      {cards && <FifthGallery />}
     </section>
   );
 }
