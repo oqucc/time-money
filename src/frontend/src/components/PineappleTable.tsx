@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import type { HandRecord, SeatView, TableView } from "../bindings/game_pineapple";
 import { RowArg } from "../bindings/game_pineapple";
-import { CAPACITY, ROWS, evaluate, foulWarning, royalty, valueName, verifyDeals, type Board, type Row } from "../lib/ofc";
+import { CAPACITY, ROWS, evaluate, royalty, valueName, verifyDeals, type Board, type Row } from "../lib/ofc";
 import { shortPrincipal, timeString, tokens } from "../lib/format";
 import { CardBack, EmptySlot, PlayingCard } from "./PlayingCard";
+import { OfcMoveEditor } from "./OfcMoveEditor";
 
 type Lang = "ru" | "en";
 const ROW_ARG: Record<Row, RowArg> = { top: RowArg.Top, middle: RowArg.Middle, bottom: RowArg.Bottom };
@@ -12,7 +13,7 @@ function boardOf(v: { top: Uint8Array; middle: Uint8Array; bottom: Uint8Array })
   return { top: [...v.top], middle: [...v.middle], bottom: [...v.bottom] };
 }
 
-function rowTitle(r: Row, lang: Lang) {
+export function rowTitle(r: Row, lang: Lang) {
   const ru = { top: "Верх", middle: "Середина", bottom: "Низ" };
   const en = { top: "Top", middle: "Middle", bottom: "Bottom" };
   return (lang === "ru" ? ru : en)[r];
@@ -51,6 +52,7 @@ export function RowView({
   onRow,
   onDraftCard,
   size,
+  hover,
 }: {
   row: Row;
   cards: number[];
@@ -60,6 +62,8 @@ export function RowView({
   onRow?: () => void;
   onDraftCard?: (c: number) => void;
   size: "sm" | "md";
+  /** Над рядом сейчас тянут карту. */
+  hover?: boolean;
 }) {
   const all = [...cards, ...(draft ?? [])];
   const v = all.length >= 2 ? evaluate(all, all.length < CAPACITY[row]) : null;
@@ -116,11 +120,13 @@ export function RowView({
       </div>
       {onRow && target ? (
         // Клик по любому месту ряда — для мыши и пальца; для клавиатуры — кнопка на пустом месте.
-        <div className="ofc-row-cards is-target" onClick={onRow}>
+        <div className={`ofc-row-cards is-target${hover ? " is-hover" : ""}`} onClick={onRow} data-drop={row}>
           {body}
         </div>
       ) : (
-        <div className="ofc-row-cards">{body}</div>
+        <div className="ofc-row-cards" data-drop={onRow ? row : undefined}>
+          {body}
+        </div>
       )}
     </div>
   );
@@ -155,47 +161,11 @@ export function PineappleTable({
   const pendingKey = `${table.hand_id ?? ""}:${pending.join(",")}`;
   const handOn = table.hand_id !== undefined;
 
-  const [assign, setAssign] = useState<Record<number, Row | "discard">>({});
-  const [selected, setSelected] = useState<number | null>(null);
-  useEffect(() => {
-    setAssign({});
-    setSelected(pending[0] ?? null);
-  }, [pendingKey]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const myBoard = me ? boardOf(me.board) : { top: [], middle: [], bottom: [] };
-  const draftRows: Board = { top: [], middle: [], bottom: [] };
-  const discards: number[] = [];
-  for (const c of pending) {
-    const a = assign[c];
-    if (a === "discard") discards.push(c);
-    else if (a) draftRows[a].push(c);
-  }
-  const inHand = pending.filter((c) => assign[c] === undefined);
-  const free = (r: Row) => CAPACITY[r] - myBoard[r].length - draftRows[r].length;
   const needDiscard = table.discard_now;
-  const ready = pending.length > 0 && inHand.length === 0 && discards.length === needDiscard;
-  const combined: Board = {
-    top: [...myBoard.top, ...draftRows.top],
-    middle: [...myBoard.middle, ...draftRows.middle],
-    bottom: [...myBoard.bottom, ...draftRows.bottom],
-  };
-  const foul = foulWarning(combined);
-
-  const put = (r: Row | "discard") => {
-    if (selected === null) return;
-    const next = { ...assign, [selected]: r };
-    setAssign(next);
-    setSelected(pending.find((c) => next[c] === undefined) ?? null);
-  };
-  const unassign = (c: number) => {
-    const next = { ...assign };
-    delete next[c];
-    setAssign(next);
-    setSelected(c);
-  };
-  const submit = () =>
+  const submit = (place: [number, Row][], discards: number[]) =>
     onPlay(
-      pending.filter((c) => assign[c] && assign[c] !== "discard").map((c) => ({ card: c, row: ROW_ARG[assign[c] as Row] })),
+      place.map(([card, r]) => ({ card, row: ROW_ARG[r] })),
       discards,
     );
 
@@ -269,76 +239,18 @@ export function PineappleTable({
             {me.fantasy && <span className="badge badge-fl">{L("Фэнтезиленд", "Fantasyland")}</span>}
             {me.to_act && <Timer seat={me} offsetMs={offsetMs} total={total(me)} lang={lang} />}
           </div>
-          {handOn && ROWS.map((r) => (
-            <RowView
-              key={r}
-              row={r}
-              cards={myBoard[r]}
-              draft={draftRows[r]}
+          {handOn && (
+            <OfcMoveEditor
+              board={myBoard}
+              pending={pending}
+              needDiscard={needDiscard}
+              pastDiscards={[...me.my_discards]}
+              oppBoard={opp && !opp.board_hidden ? boardOf(opp.board) : null}
               lang={lang}
-              size="md"
-              target={myTurn && selected !== null && free(r) > 0}
-              onRow={() => put(r)}
-              onDraftCard={unassign}
+              busy={busy}
+              resetKey={pendingKey}
+              onSubmit={submit}
             />
-          ))}
-          {foul && (
-            <p className="ofc-foul" role="alert">
-              {foul === "top"
-                ? L("Фол: верх сильнее середины — рука проиграет все ряды", "Foul: top beats middle — the hand loses every row")
-                : L("Фол: середина сильнее низа — рука проиграет все ряды", "Foul: middle beats bottom — the hand loses every row")}
-            </p>
-          )}
-
-          {myTurn && (
-            <div className="ofc-hand">
-              <div className="ofc-hand-cards" aria-label={L("Карты на руке", "Cards in hand")}>
-                {inHand.map((c) => (
-                  <PlayingCard key={c} id={c} selected={selected === c} onClick={() => setSelected(c)} />
-                ))}
-                {inHand.length === 0 && <span className="muted">{L("Все карты разложены", "All cards placed")}</span>}
-              </div>
-              {needDiscard > 0 && (
-                <div className="ofc-discard">
-                  <span className="ofc-row-label">
-                    <span>{L("Сброс", "Discard")}</span>
-                    <small>{L("закрыт от соперника", "hidden from opponent")}</small>
-                  </span>
-                  {discards.length ? (
-                    discards.map((c) => <PlayingCard key={c} id={c} draft onClick={() => unassign(c)} />)
-                  ) : (
-                    <button
-                      type="button"
-                      className="ofc-discard-slot"
-                      disabled={selected === null}
-                      onClick={() => put("discard")}
-                      aria-label={L("В сброс", "To discard")}
-                    >
-                      <EmptySlot active={selected !== null} />
-                    </button>
-                  )}
-                </div>
-              )}
-              <div className="ofc-actions">
-                <p className="muted ofc-hint">
-                  {L("Выберите карту, затем ряд. Положенную карту можно вернуть нажатием.", "Pick a card, then a row. Tap a placed card to take it back.")}
-                </p>
-                <button className="btn btn-quiet" onClick={() => setAssign({})} disabled={busy || Object.keys(assign).length === 0}>
-                  {L("Сбросить раскладку", "Reset")}
-                </button>
-                <button className="btn btn-primary" onClick={submit} disabled={busy || !ready}>
-                  {busy ? L("Отправляю…", "Sending…") : L("Сходить", "Play")}
-                </button>
-              </div>
-            </div>
-          )}
-          {me.my_discards.length > 0 && !myTurn && (
-            <p className="muted ofc-mydiscards">
-              {L("Ваш сброс", "Your discards")}:{" "}
-              {[...me.my_discards].map((c) => (
-                <PlayingCard key={c} id={c} size="sm" />
-              ))}
-            </p>
           )}
         </div>
       )}
@@ -408,6 +320,16 @@ export function HandResult({
                 </span>
               </div>
             ))}
+            {(rec.discards[s]?.length ?? 0) > 0 && (
+              <div className="ofc-result-row ofc-result-discards">
+                <span className="ofc-result-cards">
+                  {[...rec.discards[s]].map((c) => (
+                    <PlayingCard key={c} id={c} size="sm" />
+                  ))}
+                </span>
+                <span className="muted">{L("Сброс", "Discards")}</span>
+              </div>
+            )}
           </div>
         ))}
       </div>
