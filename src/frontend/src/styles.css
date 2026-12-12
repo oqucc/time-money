@@ -2670,3 +2670,136 @@ button.fcard:focus-visible { outline: 2px solid var(--brass-hi); outline-offset:
   filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.5));
 }
 .card-ref-pop .fcard { background: var(--bg-deep); background-image: linear-gradient(180deg, color-mix(in srgb, var(--c) 18%, var(--bg-deep)), var(--bg-deep) 60%); }
+
+/* ───── Кешбэк ───── */
+.cashback {
+  width: var(--page);
+  margin: 0 auto;
+}
+.cb-warn {
+  color: var(--brass-hi);
+}
+.cb-mine {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.cb-mine li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  align-items: baseline;
+  padding: 14px 16px;
+  background: var(--surface);
+  border-radius: var(--r-field);
+}
+.cb-mine-name {
+  font-weight: 600;
+}
+.cb-mine-amount {
+  font: 600 20px/1.2 var(--display);
+  color: var(--brass-hi);
+  text-align: end;
+}
+.cb-mine .muted {
+  grid-column: 1 / -1;
+}
+.cb-mine .badge {
+  justify-self: start;
+}
+.cb-search {
+  max-width: 360px;
+  margin-bottom: 18px;
+}
+.cb-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+.cb-card {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-field);
+  background: var(--bg-deep);
+}
+.cb-card-on {
+  border-color: var(--brass);
+  background: var(--surface);
+}
+.cb-card-stale {
+  opacity: 0.6;
+}
+.cb-card .badge {
+  justify-self: start;
+}
+.cb-toggle {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  cursor: pointer;
+  min-height: 44px;
+}
+.cb-toggle input {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--brass);
+}
+.cb-logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--patina);
+}
+.cb-logo-letter {
+  display: grid;
+  place-items: center;
+  font: 600 18px var(--display);
+  color: var(--brass-hi);
+}
+.cb-card-text {
+  display: grid;
+  min-width: 0;
+}
+.cb-card-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cb-card-meta {
+  justify-self: start;
+}
+.cb-link {
+  background: var(--surface);
+  border-radius: var(--r-panel);
+  padding: 24px clamp(16px, 3vw, 32px);
+  border-top: 0;
+  margin-top: 16px;
+}
+.cb-steps {
+  display: grid;
+  gap: 12px;
+  padding-left: 22px;
+  margin: 0 0 16px;
+}
+.cb-select {
+  font: 400 16px/1.3 var(--body);
+  color: var(--text);
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  border-radius: var(--r-field);
+  padding: 11px 13px;
+  width: 100%;
+  min-height: 44px;
+}
+.cashback .page-title {
+  margin-top: 24px;
+}

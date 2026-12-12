@@ -30,6 +30,16 @@ canisters:
         candid: src/game_pineapple/game_pineapple.did
     init_args: "(null)"
 
+  # Кешбэк за активность в сети ICP («Активность = ценность»): каталог SNS, привязка
+  # аккаунтов, эскроу приложений, замороженный сейф. Не выпускает TIME.
+  # Ядро берёт из переменной окружения icp-cli (или из init_args).
+  - name: cashback
+    recipe:
+      type: "@dfinity/rust@v3.3.0"
+      configuration:
+        candid: src/cashback/cashback.did
+    init_args: "(null)"
+
   # Фронтенд (certified assets).
   - name: frontend
     recipe:
@@ -50,6 +60,8 @@ environments:
       time_core: '(opt record { owner = opt principal "ofqoj-desxg-n43pt-flzeg-u2edu-ak4os-bicir-ioy3s-nroix-p2r6f-nae"; ledger = opt principal "ewubl-kaaaa-aaaaf-qheva-cai" })'
       ledger: '(variant { Init = record { token_symbol = "TIME"; token_name = "Time"; minting_account = record { owner = principal "ysgzl-caaaa-aaaad-qmqda-cai" }; transfer_fee = 10_000 : nat; decimals = opt (8 : nat8); metadata = vec {}; initial_balances = vec {}; archive_options = record { num_blocks_to_archive = 10_000 : nat64; trigger_threshold = 20_000 : nat64; controller_id = principal "fvyu5-ptxll-4ws64-rl2la-sy4cl-5lntr-5smvi-lld4l-vt6uo-b2pfb-aae" }; feature_flags = opt record { icrc2 = true } } })'
       game_pineapple: '(opt record { owner = opt principal "ofqoj-desxg-n43pt-flzeg-u2edu-ak4os-bicir-ioy3s-nroix-p2r6f-nae"; ledger = opt principal "ewubl-kaaaa-aaaaf-qheva-cai"; core = opt principal "ysgzl-caaaa-aaaad-qmqda-cai" })'
+      cashback: '(opt record { owner = opt principal "ofqoj-desxg-n43pt-flzeg-u2edu-ak4os-bicir-ioy3s-nroix-p2r6f-nae"; core = opt principal "ysgzl-caaaa-aaaad-qmqda-cai"; sns_wasm = null })'
     upgrade_args:
       time_core: "(null)"
       game_pineapple: "(null)"
+      cashback: "(null)"

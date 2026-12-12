@@ -14,4 +14,5 @@ icrc-ledger-types = { workspace = true }
 pocket-ic = "16"
 time_core = { path = "../../src/time_core" }
 game_pineapple = { path = "../../src/game_pineapple" }
+cashback = { path = "../../src/cashback" }
 ofc = { path = "../../src/ofc" }

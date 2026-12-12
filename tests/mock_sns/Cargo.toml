@@ -1,0 +1,14 @@
+[package]
+name = "mock_sns"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Заглушка SNS (SNS-W + root + governance) для интеграционных тестов кешбэка"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+candid = { workspace = true }
+ic-cdk = { workspace = true }
+serde = { workspace = true }
