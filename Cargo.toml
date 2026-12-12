@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["src/time_core", "src/ofc", "src/game_pineapple", "tests/integration", "tests/mock_xrc"]
+members = ["src/time_core", "src/ofc", "src/game_pineapple", "src/cashback", "src/activity_meter", "tests/integration", "tests/mock_xrc", "tests/mock_sns", "tests/demo_app"]
 
 [workspace.dependencies]
 futures = { version = "0.3", default-features = false, features = ["alloc"] }
