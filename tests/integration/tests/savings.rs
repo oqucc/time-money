@@ -173,16 +173,18 @@ fn saving_burns_now_and_pays_back_with_bonus_over_the_term() {
     let treasury0 = env.stats().treasury_e8s;
     assert!(treasury0 >= 8 * TIME, "казна: 20% от 2 × 20 ч");
 
-    // Расчёт: 10 TIME на 1 год при k = 0,8 → бонус 10 · 10% · 20% = 0,2 TIME.
+    // Расчёт: 10 TIME на 1 год при k = 0,8 → бонус 10 · (1/20) · 20% = 0,1 TIME.
     let q: Result<SavingPreview, String> = env.query(alice(), "preview_saving", encode_args((10 * TIME, 1u8)).unwrap());
     let q = q.unwrap();
-    assert_eq!(q.bonus_e8s, TIME / 5);
-    assert_eq!(q.total_e8s, 10 * TIME + TIME / 5);
-    assert_eq!(q.rate_e8s_per_hour, (10 * TIME + TIME / 5) / YEAR_H);
+    assert_eq!(q.bonus_e8s, TIME / 10);
+    assert_eq!(q.total_e8s, 10 * TIME + TIME / 10);
+    assert_eq!(q.rate_e8s_per_hour, (10 * TIME + TIME / 10) / YEAR_H);
     assert!(q.limited_by.is_none());
-    // Неверный срок и слишком маленькая сумма.
-    let r: Result<SavingPreview, String> = env.query(alice(), "preview_saving", encode_args((10 * TIME, 3u8)).unwrap());
-    assert!(r.is_err());
+    // Неверный срок (0 и больше 20 лет) и слишком маленькая сумма.
+    for bad in [0u8, 21u8] {
+        let r: Result<SavingPreview, String> = env.query(alice(), "preview_saving", encode_args((10 * TIME, bad)).unwrap());
+        assert!(r.unwrap_err().contains("от 1 до 20"));
+    }
     let r: Result<SavingPreview, String> = env.query(alice(), "preview_saving", encode_args((1_000u64, 1u8)).unwrap());
     assert!(r.is_err());
 
@@ -192,23 +194,23 @@ fn saving_burns_now_and_pays_back_with_bonus_over_the_term() {
     let supply0 = env.supply();
     let sv = env.open(alice(), 10 * TIME, 1).unwrap();
     assert_eq!(sv.saving.principal_e8s, 10 * TIME);
-    assert_eq!(sv.saving.bonus_e8s, TIME / 5);
+    assert_eq!(sv.saving.bonus_e8s, TIME / 10);
     // Сумма сожжена: ушла из кошелька и из обращения.
     assert_eq!(env.wallet(alice()), 16 * TIME - 10 * TIME - FEE);
     assert_eq!(env.supply(), supply0 - 10 * TIME);
     let s = env.stats();
-    assert_eq!(s.savings_outstanding_e8s, 10 * TIME + TIME / 5);
-    assert!(s.treasury_e8s <= treasury0 - TIME / 5 + 2 * TIME / 100, "бонус зарезервирован из казны");
+    assert_eq!(s.savings_outstanding_e8s, 10 * TIME + TIME / 10);
+    assert!(s.treasury_e8s <= treasury0 - TIME / 10 + 2 * TIME / 100, "бонус зарезервирован из казны");
 
-    // Скорость выросла: 0,8 + 10,2 / 8760 TIME в час.
+    // Скорость выросла: 0,8 + 10,1 / 8760 TIME в час.
     let me = env.me(alice());
-    assert_eq!(me.savings_rate_e8s_per_hour, (10 * TIME + TIME / 5) / YEAR_H);
-    assert_eq!(me.rate_e8s_per_hour, 80_000_000 + (10 * TIME + TIME / 5) / YEAR_H);
+    assert_eq!(me.savings_rate_e8s_per_hour, (10 * TIME + TIME / 10) / YEAR_H);
+    assert_eq!(me.rate_e8s_per_hour, 80_000_000 + (10 * TIME + TIME / 10) / YEAR_H);
 
     // Через 1000 часов: генезис + 1000/8760 вклада.
     env.advance(1_000 * HOUR);
     let ok = env.claim(alice()).unwrap();
-    let drip_1000 = (10 * TIME + TIME / 5) as u128 * 1_000 / YEAR_H as u128;
+    let drip_1000 = (10 * TIME + TIME / 10) as u128 * 1_000 / YEAR_H as u128;
     approx(ok.amount_e8s, 1_000 * 80_000_000 + drip_1000 as u64, TIME / 100);
 
     // После срока выплачено всё, до последнего e8s; вклад закрыт.
@@ -225,10 +227,10 @@ fn saving_bonus_is_limited_by_treasury_reserve_and_donation_applies_to_payout() 
     env.human(alice(), "h-a");
     env.advance(10 * HOUR);
     env.claim(alice()).unwrap(); // казна ≈ 2 TIME
-    // Очень большая сумма на 16 лет: бонус по таблице 20% больше резерва казны.
+    // Очень большая сумма на 16 лет: бонус 16/20 · 20% = 16% больше резерва казны.
     let q: Result<SavingPreview, String> = env.query(alice(), "preview_saving", encode_args((1_000 * TIME, 16u8)).unwrap());
     let q = q.unwrap();
-    assert_eq!(q.bonus_nominal_e8s, 200 * TIME);
+    assert_eq!(q.bonus_nominal_e8s, 160 * TIME);
     assert!(q.bonus_e8s <= env.stats().treasury_e8s);
     assert!(q.limited_by.unwrap().contains("резервом"));
 
@@ -248,38 +250,110 @@ fn saving_bonus_is_limited_by_treasury_reserve_and_donation_applies_to_payout() 
     assert!(env.open(bob(), TIME, 1).unwrap_err().contains("подтверждения"));
 }
 
-/// Обновление работающей канистры (схема 2 → 3): потолок 0,99 → 0,8, скорость
-/// выше потолка снижается сразу, начисленное до обновления сохраняется.
+/// Обновление работающей канистры (версия 8b1eb09 от 30.11.2026 → эта):
+/// открытое «Накопление» со старым сроком сохраняется целиком, начисленное — тоже,
+/// а скорость выше нового потолка возвращается в границы на первом же шаге регулятора.
 #[test]
-fn migration_from_previous_version_lowers_ceiling_and_keeps_balances() {
+fn migration_from_previous_version_keeps_savings_and_fixes_speed() {
     let Ok(old) = std::env::var("OLD_TIME_CORE_WASM") else {
         eprintln!("OLD_TIME_CORE_WASM не задан — тест миграции пропущен");
         return;
     };
     let env = setup_with(std::fs::read(old).unwrap());
-    // Старая версия отвечает без новых полей — читаем только нужное.
-    #[derive(CandidType, candid::Deserialize)]
-    struct OldMe {
-        accrued_e8s: u64,
-    }
-    let _: Result<candid::Reserved, String> = env.call(alice(), "register", encode_args(()).unwrap());
-    let r: Result<(), String> = env.call(owner(), "admin_verify", encode_args((alice(), "h-a".to_string())).unwrap());
+    env.human(alice(), "h-a");
+    env.advance(20 * HOUR);
+    env.claim(alice()).unwrap();
+    // Старая таблица: 16 лет → 100% банковской доли → 10 TIME · 20% = 2 TIME бонуса.
+    env.approve(alice(), 10 * TIME);
+    let sv = env.open(alice(), 10 * TIME, 16).unwrap();
+    assert_eq!(sv.saving.bonus_e8s, 2 * TIME);
+    // Старая версия: потолок 70% сохраняется, но скорость остаётся 80% (ошибка, которую чиним).
+    let mut p = env.stats().params;
+    p.k_max_ppm = 700_000;
+    let r: Result<(), String> = env.call(owner(), "owner_set_params", encode_one(p).unwrap());
     r.unwrap();
+    assert_eq!(env.stats().k_ppm, 800_000, "старая версия не применяет потолок сразу");
     env.advance(10 * HOUR);
-    let before: OldMe = env.query(alice(), "get_me", encode_args(()).unwrap());
-    assert!(before.accrued_e8s >= 9 * TIME, "старая версия: до 0,99–1 TIME в час");
+    let before = env.me(alice());
+
     env.pic.stop_canister(env.core, Some(owner())).unwrap();
     env.pic
         .upgrade_canister(env.core, wasm("TIME_CORE_WASM"), encode_one(None::<InitArgs>).unwrap(), Some(owner()))
         .unwrap();
     env.pic.start_canister(env.core, Some(owner())).unwrap();
-    let s = env.stats();
-    assert_eq!(s.params.k_max_ppm, 800_000);
-    assert_eq!(s.k_ppm, 800_000);
-    assert_eq!(s.savings_terms.len(), 5);
+
     let after = env.me(alice());
     approx(after.accrued_e8s, before.accrued_e8s, TIME / 100);
-    assert_eq!(after.rate_e8s_per_hour, 80_000_000);
-    env.advance(HOUR);
-    approx(env.claim(alice()).unwrap().amount_e8s, before.accrued_e8s + 80_000_000, TIME / 100);
+    assert_eq!(after.savings.len(), 1, "вклад сохранился");
+    let s0 = &after.savings[0].saving;
+    assert_eq!((s0.years, s0.principal_e8s, s0.bonus_e8s), (16, 10 * TIME, 2 * TIME), "старые условия вклада не меняются");
+    let s = env.stats();
+    assert_eq!(s.params.k_max_ppm, 700_000);
+    assert_eq!(s.savings_terms.len(), 20);
+    // Первый шаг регулятора (здесь — безопасный режим) возвращает скорость в границы.
+    let t: Result<TickReport, String> = env.call(owner(), "admin_regulator_tick", encode_args(()).unwrap());
+    assert_eq!(t.unwrap().k_after_ppm, 700_000);
+    assert_eq!(env.stats().k_ppm, 700_000);
+}
+
+/// Сроки «Накопления» — любые от 1 до 20 лет; доля банковской части = срок / 20.
+/// Таблица сроков больше не настраивается.
+#[test]
+fn saving_terms_are_one_to_twenty_years_linear() {
+    let env = setup_with(wasm("TIME_CORE_WASM"));
+    env.human(alice(), "h-a");
+    env.advance(100 * HOUR);
+    env.claim(alice()).unwrap(); // казна ≈ 20 TIME — хватит на бонусы ниже
+    let s = env.stats();
+    assert_eq!(s.savings_terms.len(), 20);
+    for (i, t) in s.savings_terms.iter().enumerate() {
+        assert_eq!(t.years as usize, i + 1);
+        assert_eq!(t.share_ppm, (i as u64 + 1) * 50_000, "срок {} лет → {}/20", i + 1, i + 1);
+    }
+    // 10 TIME при k = 0,8: 1 год → 0,1 TIME (1%), 7 лет → 0,7 (7%), 20 лет → 2 TIME (все 20%).
+    for (years, bonus) in [(1u8, TIME / 10), (7, 7 * TIME / 10), (20, 2 * TIME)] {
+        let q: Result<SavingPreview, String> = env.query(alice(), "preview_saving", encode_args((10 * TIME, years)).unwrap());
+        let q = q.unwrap();
+        assert_eq!(q.bonus_nominal_e8s, bonus, "срок {years}");
+        assert!(q.limited_by.is_none(), "срок {years}: {:?}", q.limited_by);
+    }
+    // Бонус за каждый год одинаков: скорость бонуса не зависит от срока.
+    let rate = |y: u8| {
+        let q: Result<SavingPreview, String> = env.query(alice(), "preview_saving", encode_args((10 * TIME, y)).unwrap());
+        let q = q.unwrap();
+        q.bonus_e8s as u128 * 1_000 / y as u128
+    };
+    assert_eq!(rate(1), rate(20));
+    // Ручная таблица отключена.
+    let r: Result<(), String> = env.call(owner(), "owner_set_savings_terms", encode_one(Vec::<SavingsTerm>::new()).unwrap());
+    assert!(r.unwrap_err().contains("автоматически"));
+}
+
+/// Новый потолок скорости применяется сразу и держится даже в безопасном режиме
+/// (здесь: нет рыночной цены и корзины — регулятор не может посчитать k).
+#[test]
+fn speed_ceiling_applies_at_once_and_holds_in_safe_mode() {
+    let env = setup_with(wasm("TIME_CORE_WASM"));
+    env.human(alice(), "h-a");
+    assert_eq!(env.stats().k_ppm, 800_000);
+    let mut p = env.stats().params;
+    p.k_max_ppm = 700_000;
+    let r: Result<(), String> = env.call(owner(), "owner_set_params", encode_one(p.clone()).unwrap());
+    r.unwrap();
+    assert_eq!(env.stats().k_ppm, 700_000, "потолок 70% — сразу");
+    assert_eq!(env.me(alice()).rate_e8s_per_hour, 70_000_000);
+    // Шаг регулятора в безопасном режиме не возвращает 80%.
+    let t: Result<TickReport, String> = env.call(owner(), "admin_regulator_tick", encode_args(()).unwrap());
+    let t = t.unwrap();
+    assert!(matches!(t.status, RegulatorStatus::SafeMode(_)));
+    assert_eq!(t.k_after_ppm, 700_000);
+    // Минимум выше текущей скорости — скорость поднимается до минимума.
+    p.k_min_ppm = 750_000;
+    p.k_max_ppm = 900_000;
+    let r: Result<(), String> = env.call(owner(), "owner_set_params", encode_one(p).unwrap());
+    r.unwrap();
+    assert_eq!(env.stats().k_ppm, 750_000);
+    // Начисление учитывает смену скорости с момента изменения.
+    env.advance(10 * HOUR);
+    approx(env.me(alice()).accrued_e8s, 10 * 75_000_000, TIME / 100);
 }

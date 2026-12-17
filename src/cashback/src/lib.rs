@@ -523,7 +523,8 @@ fn app_view(a: &App) -> AppView {
 async fn random_u64s() -> Result<Vec<u64>, String> {
     let _g = CallGuard::new();
     let bytes = ic_cdk::management_canister::raw_rand().await.map_err(|e| format!("Нет случайности: {e:?}"))?;
-    Ok(bytes.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect())
+    let (chunks, _) = bytes.as_chunks::<8>();
+    Ok(chunks.iter().map(|c| u64::from_le_bytes(*c)).collect())
 }
 
 fn hex(bytes: &[u8]) -> String {

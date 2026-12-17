@@ -2803,3 +2803,48 @@ button.fcard:focus-visible { outline: 2px solid var(--brass-hi); outline-offset:
 .cashback .page-title {
   margin-top: 24px;
 }
+
+/* ───────────── «Накопление»: срок 1–20 лет ───────────── */
+
+.terms-years {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.terms-years legend {
+  padding: 0;
+  margin-bottom: 4px;
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.ty-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ty-years {
+  font: 600 22px/1 var(--display);
+}
+
+.ty-bonus {
+  color: var(--brass-hi);
+  font: 600 18px/1 var(--display);
+}
+
+.terms-years input[type="range"] {
+  width: 100%;
+  accent-color: var(--brass-hi);
+  min-height: 28px;
+}
+
+.ty-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
