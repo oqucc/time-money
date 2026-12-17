@@ -28,7 +28,7 @@ jobs:
         run: cargo clippy -p time_core -p ofc -p game_pineapple -p cashback -p activity_meter -p mock_xrc -p mock_sns -p demo_app --all-targets -- -D warnings
       - name: Ядро, работающее в сети, — для теста миграции
         run: |
-          git fetch --depth=1 origin 8b1eb09b0d443b204b6077084324e1cae1ad283c
+          git fetch --depth=1 origin cf781d94df71525442537a5b1ec0b53b4a60999a
           git worktree add /tmp/oldcore FETCH_HEAD
           (cd /tmp/oldcore && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target-old" cargo build -p time_core --release --target wasm32-unknown-unknown)
           echo "OLD_TIME_CORE_WASM=$GITHUB_WORKSPACE/target-old/wasm32-unknown-unknown/release/time_core.wasm" >> "$GITHUB_ENV"
