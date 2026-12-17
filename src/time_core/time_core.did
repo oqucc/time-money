@@ -267,7 +267,6 @@ service : (opt InitArgs) -> {
   owner_opex_pay : (Account, nat64, text) -> (Result_6);
   owner_remove_admin : (principal) -> (Result_2);
   owner_set_params : (Params) -> (Result_2);
-  // Таблица сроков «Накопления» (параметр регулятора).
   owner_set_savings_terms : (vec SavingsTerm) -> (Result_2);
   // Сменить канистру курсов (на случай миграции XRC; в тестах — заглушка).
   owner_set_xrc : (opt principal) -> (Result_2);
