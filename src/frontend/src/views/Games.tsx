@@ -11,6 +11,8 @@ import { PineappleTable, HandResult } from "../components/PineappleTable";
 import { LEVEL_NAME, PracticeTable } from "../components/PracticeTable";
 import { FifthPractice } from "../components/fifth/FifthPractice";
 import { Fifth2Practice } from "../components/fifth2/Fifth2Practice";
+import { HoneyPractice } from "../components/honey/HoneyPractice";
+import { TileIcon } from "../components/honey/HoneyIcon";
 import { FifthGallery } from "../components/fifth/FifthGallery";
 import { ElementIcon } from "../components/fifth/ElementIcon";
 import type { Level } from "../lib/ofcBot";
@@ -31,6 +33,7 @@ export function Games({ identity, data, refresh }: Props) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [practice, setPractice] = useState<Level | null>(null);
   const [fifth, setFifth] = useState<false | "v1" | "v2">(false);
+  const [honey, setHoney] = useState(false);
 
   const load = useCallback(async () => {
     if (!game) return;
@@ -79,6 +82,13 @@ export function Games({ identity, data, refresh }: Props) {
     }
   };
 
+  if (honey) {
+    return (
+      <main className="games">
+        <HoneyPractice onExit={() => setHoney(false)} />
+      </main>
+    );
+  }
   if (fifth) {
     return (
       <main className="games">
@@ -99,6 +109,7 @@ export function Games({ identity, data, refresh }: Props) {
         <p className="muted">{L("Игра на ставки ещё не развёрнута в этой сети.", "Staked play is not deployed on this network yet.")}</p>
         <PracticeBlock lang={lang} onStart={setPractice} />
         <FifthBlock onStart={setFifth} />
+        <HoneyBlock onStart={() => setHoney(true)} />
       </main>
     );
   }
@@ -214,6 +225,7 @@ export function Games({ identity, data, refresh }: Props) {
 
       <PracticeBlock lang={lang} onStart={setPractice} disabled={!!table} />
       <FifthBlock onStart={setFifth} disabled={!!table} />
+      <HoneyBlock onStart={() => setHoney(true)} disabled={!!table} />
 
       <Rules lang={lang} fee={s.fee_per_player_e8s} moveSecs={Number(s.move_secs)} bankSecs={Number(s.time_bank_secs)} buyin={s.buyin_points} />
 
@@ -503,6 +515,31 @@ function FifthBlock({ onStart, disabled }: { onStart: (v: "v1" | "v2") => void; 
         </button>
       </p>
       {cards && <FifthGallery />}
+    </section>
+  );
+}
+
+/** «Медовый бой»: дуэль «три в ряд» на одном поле, пока — тренировка с ИИ. */
+function HoneyBlock({ onStart, disabled }: { onStart: () => void; disabled?: boolean }) {
+  return (
+    <section className="admin-block" aria-labelledby="g-honey">
+      <h2 id="g-honey" className="section-title">
+        Медовый бой <span className="badge">новая игра · тренировка</span>
+      </h2>
+      <p className="muted">
+        Дуэль «три в ряд» на одном поле 7×7: ходите по очереди, мёд и шишки бьют, соты держат щит, цветы лечат, пчёлы собирают рой. Следующие фишки видны
+        заранее — думайте, что оставите сопернику. Партия — несколько минут. Пока — только против ИИ, без ставок.
+      </p>
+      <p className="fifth-elements" aria-hidden="true">
+        {[0, 1, 2, 3, 4].map((t) => (
+          <TileIcon key={t} t={t} size={26} />
+        ))}
+      </p>
+      <p className="fifth-block-actions">
+        <button className="btn btn-primary" onClick={onStart} disabled={disabled}>
+          Играть с ИИ
+        </button>
+      </p>
     </section>
   );
 }
