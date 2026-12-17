@@ -223,11 +223,23 @@ export function BasketGrid({
       await refresh();
       const ok = results.length - Object.keys(errors).length;
       const failed = Object.entries(errors).map(([c, e]) => `${c}: ${e}`);
+      // Дата самых свежих форекс-данных: объясняет, почему числа могли не измениться.
+      const newest = results.reduce<bigint>((m, r) => {
+        const ts = r.rate?.forex_timestamp;
+        return ts !== undefined && ts > m ? ts : m;
+      }, 0n);
+      const dateNote =
+        newest > 0n
+          ? t("gridFxDate", {
+              date: new Date(Number(newest) * 1000).toLocaleDateString(lang === "ru" ? "ru-RU" : "en-US", { day: "numeric", month: "long", timeZone: "UTC" }),
+            })
+          : null;
       if (!silent || failed.length) {
-        toast(failed.length ? "error" : "ok", [t("gridFxDone", { ok, total: results.length }), ...failed].join(". "));
+        toast(failed.length ? "error" : "ok", [t("gridFxDone", { ok, total: results.length }), dateNote, ...failed].filter(Boolean).join(". "));
       }
     } catch (e) {
-      if (!silent) toast("error", t("errGeneric", { message: e instanceof Error ? e.message : String(e) }));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!silent) toast("error", msg.includes("меньше минуты") ? t("gridFxCooldown") : t("errGeneric", { message: msg }));
     } finally {
       setBusy(null);
     }

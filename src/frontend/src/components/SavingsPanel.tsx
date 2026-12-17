@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Identity } from "@icp-sdk/core/agent";
 import { Principal } from "@icp-sdk/core/principal";
-import type { MeView, SavingPreview, SavingsTerm } from "../bindings/time_core";
+import type { MeView, SavingPreview } from "../bindings/time_core";
 import { coreActor, coreCanisterId, ledgerActor, unwrap } from "../lib/ic";
 import { useToast } from "../lib/hooks";
 import { dateOnly, parseScaled, timeString, tokens } from "../lib/format";
@@ -23,8 +23,16 @@ function perYear(rateE8sPerHour: bigint, lang: Lang) {
 
 function yearsLabel(y: number, lang: Lang) {
   if (lang !== "ru") return y === 1 ? "1 year" : `${y} years`;
-  return y === 1 ? "1 год" : y < 5 ? `${y} года` : `${y} лет`;
+  const d = y % 10;
+  const dd = y % 100;
+  if (d === 1 && dd !== 11) return `${y} год`;
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return `${y} года`;
+  return `${y} лет`;
 }
+
+/** Самый длинный срок; доля банковской части генезиса = срок / 20 (как в ядре). */
+export const MAX_YEARS = 20;
+const QUICK_YEARS = [1, 5, 10, 15, 20];
 
 /**
  * «Накопление»: время из кошелька вкладывается на срок и возвращается равномерно
@@ -33,7 +41,6 @@ function yearsLabel(y: number, lang: Lang) {
 export function SavingsPanel({
   identity,
   me,
-  terms,
   kPpm,
   balance,
   lang,
@@ -41,7 +48,6 @@ export function SavingsPanel({
 }: {
   identity: Identity;
   me: MeView;
-  terms: SavingsTerm[];
   kPpm: bigint;
   balance: bigint | null;
   lang: Lang;
@@ -49,7 +55,7 @@ export function SavingsPanel({
 }) {
   const L = (ru: string, en: string) => (lang === "ru" ? ru : en);
   const toast = useToast();
-  const [years, setYears] = useState<number>(terms[0]?.years ?? 1);
+  const [years, setYears] = useState<number>(10);
   const [amount, setAmount] = useState("");
   const [preview, setPreview] = useState<SavingPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,7 +111,10 @@ export function SavingsPanel({
     }
   };
 
-  const shareAt = (s: bigint) => Number((s * (1_000_000n - kPpm)) / 1_000_000n) / 10_000; // %, бонус при текущей k
+  // Бонус за весь срок при текущей скорости, %: срок / 20 × (1 − k).
+  const bank = Number(1_000_000n - kPpm) / 10_000; // банковская доля, %
+  const bonusPct = (y: number) => (bank * y) / MAX_YEARS;
+  const pct = (v: number) => v.toLocaleString(lang === "ru" ? "ru-RU" : "en-US", { maximumFractionDigits: 2 });
   const nowNs = BigInt(Date.now()) * 1_000_000n;
 
   return (
@@ -149,15 +158,37 @@ export function SavingsPanel({
             if (preview && enough) setConfirm(true);
           }}
         >
-          <fieldset className="terms">
+          <fieldset className="terms-years">
             <legend>{L("Срок", "Term")}</legend>
-            {terms.map((t) => (
-              <label key={t.years} className={`term${years === t.years ? " is-on" : ""}`}>
-                <input type="radio" name="term" value={t.years} checked={years === t.years} onChange={() => setYears(t.years)} />
-                <span className="term-years">{yearsLabel(t.years, lang)}</span>
-                <span className="term-bonus">+{shareAt(t.share_ppm).toLocaleString(lang === "ru" ? "ru-RU" : "en-US", { maximumFractionDigits: 1 })}%</span>
-              </label>
-            ))}
+            <div className="ty-head">
+              <b className="ty-years">{yearsLabel(years, lang)}</b>
+              <span className="ty-bonus">
+                {L("бонус", "bonus")} +{pct(bonusPct(years))}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={MAX_YEARS}
+              step={1}
+              value={years}
+              onChange={(e) => setYears(Number(e.target.value))}
+              aria-label={L("Срок в годах", "Term in years")}
+              aria-valuetext={`${yearsLabel(years, lang)}, ${L("бонус", "bonus")} ${pct(bonusPct(years))}%`}
+            />
+            <div className="ty-quick">
+              {QUICK_YEARS.map((y) => (
+                <button key={y} type="button" className={`chip${years === y ? " is-on" : ""}`} aria-pressed={years === y} onClick={() => setYears(y)}>
+                  {yearsLabel(y, lang)}
+                </button>
+              ))}
+            </div>
+            <small className="muted">
+              {L(
+                `Каждый год срока даёт одинаково: +${pct(bonusPct(1))}% (1/20 доли банка времени, сейчас ${pct(bank)}%). 20 лет — вся доля банка.`,
+                `Every year of the term earns the same: +${pct(bonusPct(1))}% (1/20 of the time bank share, now ${pct(bank)}%). 20 years — the whole bank share.`,
+              )}
+            </small>
           </fieldset>
           <label className="field">
             <span>{L("Сколько вложить, TIME", "Amount, TIME")}</span>

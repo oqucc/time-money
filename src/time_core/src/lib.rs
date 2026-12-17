@@ -619,6 +619,20 @@ fn unreachable_user(now: u64) -> User {
 /// Год «Накопления» — 365 суток (8 760 часов), как в расчётах документа.
 const NS_PER_YEAR: u64 = 365 * NS_PER_DAY;
 const MAX_SAVINGS: usize = 16;
+/// Самый длинный срок «Накопления»: за него вкладчик получает всю банковскую долю (1 − k).
+pub const SAVING_MAX_YEARS: u8 = 20;
+
+/// Доля банковской части генезиса, которая идёт бонусом за срок: срок / 20 лет.
+/// Линейно — каждый год ожидания стоит одинаково, поэтому нет выгоды «перекладывать»
+/// короткие вклады вместо одного длинного (и наоборот).
+pub fn saving_share_ppm(years: u8) -> Option<u64> {
+    (1..=SAVING_MAX_YEARS).contains(&years).then(|| years as u64 * PPM / SAVING_MAX_YEARS as u64)
+}
+
+/// Все сроки с их долями — для статистики и интерфейса.
+fn savings_terms_auto() -> Vec<SavingsTerm> {
+    (1..=SAVING_MAX_YEARS).map(|years| SavingsTerm { years, share_ppm: saving_share_ppm(years).unwrap_or(0) }).collect()
+}
 const MIN_SAVING_E8S: u64 = 1_000_000; // 0,01 TIME
 
 fn saving_rate(sv: &Saving) -> u64 {
@@ -632,13 +646,12 @@ fn saving_rate(sv: &Saving) -> u64 {
 ///     на человека; (2) бонус резервируется из казны и не больше её.
 fn saving_quote(user: &User, amount: u64, years: u8, now: u64) -> Result<SavingPreview, String> {
     let p = params();
-    let terms = config().savings_terms;
-    let term = terms.iter().find(|t| t.years == years).ok_or("Такого срока нет")?;
+    let share_ppm = saving_share_ppm(years).ok_or(format!("Срок — от 1 до {SAVING_MAX_YEARS} лет"))?;
     if amount < MIN_SAVING_E8S {
         return Err("Сумма — не меньше 0,01 TIME".into());
     }
     let k = current_segment().k_ppm;
-    let nominal = (amount as u128 * term.share_ppm as u128 * (PPM - k.min(PPM)) as u128 / (PPM as u128 * PPM as u128)) as u64;
+    let nominal = (amount as u128 * share_ppm as u128 * (PPM - k.min(PPM)) as u128 / (PPM as u128 * PPM as u128)) as u64;
     let dur = years as u64 * NS_PER_YEAR;
     let cap_rate = (PPM - p.k_max_ppm.min(PPM)) as u128 * E8S_PER_TIME as u128 / PPM as u128; // e8s/час
     let used_rate: u128 = user
@@ -1284,7 +1297,9 @@ fn regulator_tick(now: u64, force: bool) -> Result<TickReport, String> {
         }
         k
     } else {
-        k_before
+        // Безопасный режим замораживает k, но не выше потолка и не ниже минимума:
+        // границы скорости — жёсткое правило владельца, а не подсказка регулятору.
+        clamp_k_to_bounds(now, &p)
     };
 
     REGULATOR.with(|r| {
@@ -1358,7 +1373,7 @@ fn get_stats() -> StatsView {
         savings_opened: t.savings_opened,
         donated_e8s: t.donated_e8s,
         donors: t.donors,
-        savings_terms: config().savings_terms,
+        savings_terms: savings_terms_auto(),
     }
 }
 
@@ -1423,29 +1438,29 @@ fn validate_params(p: &Params) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_savings_terms(t: &[SavingsTerm]) -> Result<(), String> {
-    if t.is_empty() || t.len() > 8 || t.windows(2).any(|w| w[0].years >= w[1].years) {
-        return Err("Сроки «Накопления»: от 1 до 8, по возрастанию".into());
-    }
-    if t.iter().any(|x| x.years == 0 || x.years > 16 || x.share_ppm > PPM) {
-        return Err("Срок «Накопления» — 1–16 лет, доля — не больше 100%".into());
-    }
-    Ok(())
-}
-
-/// Таблица сроков «Накопления» (параметр регулятора).
 #[update(guard = "require_owner")]
-fn owner_set_savings_terms(t: Vec<SavingsTerm>) -> Result<(), String> {
-    validate_savings_terms(&t)?;
-    update_config(|c| c.savings_terms = t);
-    Ok(())
+fn owner_set_savings_terms(_t: Vec<SavingsTerm>) -> Result<(), String> {
+    // Метод оставлен ради совместимости интерфейса (Candid): сроки больше не настраиваются.
+    Err(format!("Сроки «Накопления» считаются автоматически: 1–{SAVING_MAX_YEARS} лет, бонус = срок / {SAVING_MAX_YEARS} × (1 − скорость)"))
 }
 
 #[update(guard = "require_owner")]
 fn owner_set_params(p: Params) -> Result<(), String> {
     validate_params(&p)?;
-    update_config(|c| c.params = p);
+    update_config(|c| c.params = p.clone());
+    // Новые границы скорости действуют сразу, не дожидаясь шага регулятора.
+    clamp_k_to_bounds(time(), &p);
     Ok(())
+}
+
+/// Если текущая скорость вне [k_min, k_max] — сразу вернуть её в границы. Возвращает k после.
+fn clamp_k_to_bounds(now: u64, p: &Params) -> u64 {
+    let k = current_segment().k_ppm;
+    let bounded = k.clamp(p.k_min_ppm, p.k_max_ppm);
+    if bounded != k {
+        push_segment(now, bounded);
+    }
+    bounded
 }
 
 #[update(guard = "require_owner")]
