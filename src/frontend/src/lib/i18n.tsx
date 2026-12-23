@@ -171,6 +171,8 @@ const ru = {
   errNoCanister: "Не найден адрес канистры. Откройте приложение через канистру фронтенда или запустите dev-сервер после деплоя.",
   errGeneric: "Не получилось: {message}",
   loading: "Загружаю…",
+  sessionStuck: "Не удаётся восстановить вход. Закройте другие вкладки этого сайта и нажмите «Повторить». Если не поможет — полностью перезапустите браузер.",
+  storageStuck: "Хранилище браузера не отвечает. Войти можно, но после обновления страницы вход понадобится снова.",
   retry: "Повторить",
   close: "Закрыть",
 } as const;
@@ -347,6 +349,8 @@ const en: Dict = {
   errNoCanister: "Canister address not found. Open the app through the frontend canister, or start the dev server after deploying.",
   errGeneric: "Failed: {message}",
   loading: "Loading…",
+  sessionStuck: "Your sign-in could not be restored. Close other tabs of this site and press Retry. If that does not help, fully restart the browser.",
+  storageStuck: "Browser storage is not responding. You can sign in, but you will need to sign in again after a reload.",
   retry: "Retry",
   close: "Close",
 };

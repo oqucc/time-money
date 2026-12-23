@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { cashbackCanisterId, coreCanisterId } from "./lib/ic";
+import { cashbackCanisterId, coreCanisterId, credentialStorage } from "./lib/ic";
 import { useAppData, useSession, useToast } from "./lib/hooks";
 import { useI18n } from "./lib/i18n";
 import { shortPrincipal } from "./lib/format";
@@ -28,6 +28,8 @@ export function App() {
     addEventListener("hashchange", on);
     return () => removeEventListener("hashchange", on);
   }, []);
+
+  useEffect(() => credentialStorage.onFallback(() => toast("error", t("storageStuck"))), [toast, t]);
 
   const handleSignIn = async () => {
     try {
@@ -107,6 +109,13 @@ export function App() {
       ) : session.status === "loading" ? (
         <main className="center-msg" aria-busy="true">
           <p className="muted">{t("loading")}</p>
+        </main>
+      ) : session.status === "stuck" ? (
+        <main className="center-msg" role="alert">
+          <p>{t("sessionStuck")}</p>
+          <button className="btn btn-secondary" onClick={() => location.reload()}>
+            {t("retry")}
+          </button>
         </main>
       ) : session.status === "signed-out" ? (
         <Landing onSignIn={handleSignIn} busy={busy} />
