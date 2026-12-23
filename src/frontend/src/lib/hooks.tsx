@@ -7,8 +7,16 @@ import type { MeView, OracleView, Role, StatsView, KPoint } from "../bindings/ti
 
 export type Session =
   | { status: "loading" }
+  /** Вход восстанавливается дольше SESSION_TIMEOUT_MS: показываем, что делать. */
+  | { status: "stuck" }
   | { status: "signed-out" }
   | { status: "signed-in"; identity: Identity; principal: string };
+
+/**
+ * Библиотека входа ждёт IndexedDB, межвкладочную блокировку и ответ Internet
+ * Identity без предела времени: зависнет что-то одно — зависнет весь сайт.
+ */
+const SESSION_TIMEOUT_MS = 12_000;
 
 export function useSession() {
   const [session, setSession] = useState<Session>({ status: "loading" });
@@ -23,6 +31,11 @@ export function useSession() {
     if (authClient.isAuthenticated()) {
       try {
         const identity = await authClient.getIdentity();
+        // Запись о входе есть, а ключа не нашлось: библиотека отдаёт анонима. Это «не вошли».
+        if (identity.getPrincipal().isAnonymous()) {
+          setSession({ status: "signed-out" });
+          return;
+        }
         setSession({ status: "signed-in", identity, principal: identity.getPrincipal().toText() });
         return;
       } catch {
@@ -36,6 +49,13 @@ export function useSession() {
     void sync();
     return authClient.subscribe(() => void sync());
   }, [sync]);
+
+  // Поздний ответ всё равно побеждает: sync() заменит "stuck" настоящим состоянием.
+  useEffect(() => {
+    if (session.status !== "loading") return;
+    const timer = setTimeout(() => setSession((s) => (s.status === "loading" ? { status: "stuck" } : s)), SESSION_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [session.status]);
 
   const signIn = useCallback(async () => {
     setBusy(true);

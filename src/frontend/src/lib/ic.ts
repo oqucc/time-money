@@ -1,5 +1,6 @@
 import { AuthClient } from "@icp-sdk/auth/client";
 import type { Identity } from "@icp-sdk/core/agent";
+import { ResilientCredentialStorage } from "./credentialStorage";
 import { safeGetCanisterEnv } from "@icp-sdk/core/agent/canister-env";
 import { createActor as createCore, type Time_core } from "../bindings/time_core";
 import { createActor as createLedger, type Icrc1_ledger } from "../bindings/icrc1_ledger";
@@ -17,7 +18,15 @@ export const gameCanisterId: string | undefined = env?.["PUBLIC_CANISTER_ID:game
 export const cashbackCanisterId: string | undefined = env?.["PUBLIC_CANISTER_ID:cashback"];
 
 // Internet Identity в основной сети (id.ai). Работает и с локальной сетью icp-cli.
-export const authClient = new AuthClient();
+// Хранилище и запросы — с пределом ожидания: иначе одно зависание держит вход вечно.
+const AUTH_FETCH_TIMEOUT_MS = 30_000;
+export const credentialStorage = new ResilientCredentialStorage();
+export const authClient = new AuthClient({
+  credentialStorage,
+  agentOptions: {
+    fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(AUTH_FETCH_TIMEOUT_MS) }),
+  },
+});
 
 export function coreActor(identity?: Identity): Time_core {
   if (!coreCanisterId) throw new Error("Не найден ID канистры time_core");

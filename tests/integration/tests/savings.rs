@@ -251,10 +251,11 @@ fn saving_bonus_is_limited_by_treasury_reserve_and_donation_applies_to_payout() 
 }
 
 /// Обновление работающей канистры (версия, работающая в сети, → эта; коммит — в ci.yml):
-/// открытое «Накопление» со старым сроком сохраняется целиком, начисленное — тоже,
-/// а скорость выше нового потолка возвращается в границы на первом же шаге регулятора.
+/// открытое «Накопление» сохраняется целиком, начисленное — тоже, а скорость остаётся
+/// в границах и после обновления, и после шага регулятора. Ожидания для «старой» версии
+/// соответствуют коммиту cf781d9; при его смене в ci.yml их нужно сверить.
 #[test]
-fn migration_from_previous_version_keeps_savings_and_fixes_speed() {
+fn migration_from_previous_version_keeps_savings_and_speed() {
     let Ok(old) = std::env::var("OLD_TIME_CORE_WASM") else {
         eprintln!("OLD_TIME_CORE_WASM не задан — тест миграции пропущен");
         return;
@@ -263,16 +264,16 @@ fn migration_from_previous_version_keeps_savings_and_fixes_speed() {
     env.human(alice(), "h-a");
     env.advance(20 * HOUR);
     env.claim(alice()).unwrap();
-    // Старая таблица: 16 лет → 100% банковской доли → 10 TIME · 20% = 2 TIME бонуса.
+    // 16 лет → 16/20 банковской доли → 10 TIME · 20% · 0,8 = 1,6 TIME бонуса.
     env.approve(alice(), 10 * TIME);
     let sv = env.open(alice(), 10 * TIME, 16).unwrap();
-    assert_eq!(sv.saving.bonus_e8s, 2 * TIME);
-    // Старая версия: потолок 70% сохраняется, но скорость остаётся 80% (ошибка, которую чиним).
+    assert_eq!(sv.saving.bonus_e8s, 16 * TIME / 10);
+    // Новый потолок 70% применяется к скорости сразу.
     let mut p = env.stats().params;
     p.k_max_ppm = 700_000;
     let r: Result<(), String> = env.call(owner(), "owner_set_params", encode_one(p).unwrap());
     r.unwrap();
-    assert_eq!(env.stats().k_ppm, 800_000, "старая версия не применяет потолок сразу");
+    assert_eq!(env.stats().k_ppm, 700_000, "потолок применяется сразу");
     env.advance(10 * HOUR);
     let before = env.me(alice());
 
@@ -286,11 +287,12 @@ fn migration_from_previous_version_keeps_savings_and_fixes_speed() {
     approx(after.accrued_e8s, before.accrued_e8s, TIME / 100);
     assert_eq!(after.savings.len(), 1, "вклад сохранился");
     let s0 = &after.savings[0].saving;
-    assert_eq!((s0.years, s0.principal_e8s, s0.bonus_e8s), (16, 10 * TIME, 2 * TIME), "старые условия вклада не меняются");
+    assert_eq!((s0.years, s0.principal_e8s, s0.bonus_e8s), (16, 10 * TIME, 16 * TIME / 10), "старые условия вклада не меняются");
     let s = env.stats();
     assert_eq!(s.params.k_max_ppm, 700_000);
+    assert_eq!(s.k_ppm, 700_000, "обновление не меняет скорость");
     assert_eq!(s.savings_terms.len(), 20);
-    // Первый шаг регулятора (здесь — безопасный режим) возвращает скорость в границы.
+    // Шаг регулятора (здесь — безопасный режим) держит скорость в границах.
     let t: Result<TickReport, String> = env.call(owner(), "admin_regulator_tick", encode_args(()).unwrap());
     assert_eq!(t.unwrap().k_after_ppm, 700_000);
     assert_eq!(env.stats().k_ppm, 700_000);
