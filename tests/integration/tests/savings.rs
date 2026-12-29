@@ -62,6 +62,12 @@ fn setup_with(core_wasm: Vec<u8>) -> Env {
     Env { pic, core, ledger }
 }
 
+#[derive(CandidType, candid::Deserialize)]
+struct OldStats {
+    k_ppm: u64,
+    params: Params,
+}
+
 impl Env {
     fn call<T: CandidType + for<'de> candid::Deserialize<'de>>(&self, who: Principal, method: &str, args: Vec<u8>) -> T {
         let bytes = self.pic.update_call(self.core, who, method, args).unwrap_or_else(|e| panic!("{method}: {e:?}"));
@@ -85,6 +91,11 @@ impl Env {
     }
     fn me(&self, p: Principal) -> MeView {
         self.query(p, "get_me", encode_args(()).unwrap())
+    }
+    /// Статистика версии, работающей в сети: в ней нет новых полей ответа, поэтому
+    /// читаем только то, что есть в обеих версиях.
+    fn old_stats(&self) -> OldStats {
+        self.query(owner(), "get_stats", encode_args(()).unwrap())
     }
     fn stats(&self) -> StatsView {
         self.query(owner(), "get_stats", encode_args(()).unwrap())
@@ -269,11 +280,11 @@ fn migration_from_previous_version_keeps_savings_and_speed() {
     let sv = env.open(alice(), 10 * TIME, 16).unwrap();
     assert_eq!(sv.saving.bonus_e8s, 16 * TIME / 10);
     // Новый потолок 70% применяется к скорости сразу.
-    let mut p = env.stats().params;
+    let mut p = env.old_stats().params;
     p.k_max_ppm = 700_000;
     let r: Result<(), String> = env.call(owner(), "owner_set_params", encode_one(p).unwrap());
     r.unwrap();
-    assert_eq!(env.stats().k_ppm, 700_000, "потолок применяется сразу");
+    assert_eq!(env.old_stats().k_ppm, 700_000, "потолок применяется сразу");
     env.advance(10 * HOUR);
     let before = env.me(alice());
 
