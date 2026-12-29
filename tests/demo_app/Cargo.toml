@@ -1,0 +1,17 @@
+[package]
+name = "demo_app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Демонстрационное приложение-участник кешбэка: счётчик activity_meter + отчёт в реестр"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+activity_meter = { path = "../../src/activity_meter" }
+candid = { workspace = true }
+ic-cdk = { workspace = true }
+ic-stable-structures = { workspace = true }
+icrc-ledger-types = { workspace = true }
+serde = { workspace = true }

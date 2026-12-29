@@ -1,0 +1,11 @@
+[package]
+name = "activity_meter"
+version = "0.1.0"
+edition = "2021"
+description = "ВРЕМЯ ДЕНЬГИ — счётчик циклов на пользователя для канистр приложений-участников кешбэка"
+
+[dependencies]
+candid = { workspace = true }
+ic-cdk = { workspace = true }
+ic-stable-structures = { workspace = true }
+serde = { workspace = true }

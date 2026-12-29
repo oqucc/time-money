@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { coreCanisterId } from "./lib/ic";
+import { cashbackCanisterId, coreCanisterId, credentialStorage } from "./lib/ic";
 import { useAppData, useSession, useToast } from "./lib/hooks";
 import { useI18n } from "./lib/i18n";
 import { shortPrincipal } from "./lib/format";
@@ -8,9 +8,10 @@ import { Dashboard } from "./views/Dashboard";
 import { Admin } from "./views/Admin";
 import { Games } from "./views/Games";
 import { Bank } from "./views/Bank";
+import { Cashback } from "./views/Cashback";
 
-type Route = "home" | "admin" | "games" | "bank";
-const ROUTES: Record<string, Route> = { "#/admin": "admin", "#/games": "games", "#/bank": "bank" };
+type Route = "home" | "admin" | "games" | "bank" | "cashback";
+const ROUTES: Record<string, Route> = { "#/admin": "admin", "#/games": "games", "#/bank": "bank", "#/cashback": "cashback" };
 const readRoute = (): Route => ROUTES[location.hash] ?? "home";
 
 export function App() {
@@ -27,6 +28,8 @@ export function App() {
     addEventListener("hashchange", on);
     return () => removeEventListener("hashchange", on);
   }, []);
+
+  useEffect(() => credentialStorage.onFallback(() => toast("error", t("storageStuck"))), [toast, t]);
 
   const handleSignIn = async () => {
     try {
@@ -65,6 +68,11 @@ export function App() {
               <a href="#/games" className="navlink" aria-current={route === "games" ? "page" : undefined}>
                 {lang === "ru" ? "Игры" : "Games"}
               </a>
+              {cashbackCanisterId && (
+                <a href="#/cashback" className="navlink" aria-current={route === "cashback" ? "page" : undefined}>
+                  {lang === "ru" ? "Кешбэк" : "Cashback"}
+                </a>
+              )}
               <a href="#/bank" className="navlink" aria-current={route === "bank" ? "page" : undefined}>
                 {lang === "ru" ? "Банк времени" : "Time bank"}
               </a>
@@ -102,6 +110,13 @@ export function App() {
         <main className="center-msg" aria-busy="true">
           <p className="muted">{t("loading")}</p>
         </main>
+      ) : session.status === "stuck" ? (
+        <main className="center-msg" role="alert">
+          <p>{t("sessionStuck")}</p>
+          <button className="btn btn-secondary" onClick={() => location.reload()}>
+            {t("retry")}
+          </button>
+        </main>
       ) : session.status === "signed-out" ? (
         <Landing onSignIn={handleSignIn} busy={busy} />
       ) : !data ? (
@@ -121,6 +136,8 @@ export function App() {
         <Admin identity={session.identity} data={data} refresh={refresh} />
       ) : route === "games" ? (
         <Games identity={session.identity} data={data} refresh={refresh} />
+      ) : route === "cashback" ? (
+        <Cashback identity={session.identity} data={data} />
       ) : route === "bank" ? (
         <Bank identity={session.identity} data={data} refresh={refresh} />
       ) : (

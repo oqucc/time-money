@@ -1,0 +1,187 @@
+// [Account](https://github.com/dfinity/ICRC-1/blob/main/standards/ICRC-3/README.md#value)
+// representation of ledgers supporting the ICRC-1 standard.
+type Account = record { owner : principal; subaccount : opt blob };
+// Строка отчёта приложения: только principal в приложении и циклы за период.
+type ActivityEntry = record { user : principal; cycles : nat64 };
+type AppView = record {
+  url : text;
+  rate_bps : opt nat32;
+  // `not_joined` — в каталоге, кешбэк не платит; `joined` — условия заданы, отчётов
+  // ещё не было; `paying` — платит; `unpaid` — последний расчёт не покрыт эскроу.
+  status : text;
+  decimals : nat8;
+  token_usd_micro : opt nat64;
+  name : text;
+  root : principal;
+  last_return : opt EscrowReturn;
+  description : text;
+  links : nat64;
+  stale : bool;
+  ledger : opt principal;
+  reports : nat64;
+  index : opt principal;
+  // Доступна привязка способом «код-сумма».
+  transfer_link : bool;
+  symbol : text;
+};
+type CashbackView = record {
+  decimals : nat8;
+  frozen_text : text;
+  root : principal;
+  // Стоимость по цене из условий приложения, micro-USD.
+  value_usd_micro : nat64;
+  periods : nat32;
+  // Замороженный кешбэк в минимальных единицах токена (не выводится — решение 12.12.2026).
+  frozen_units : nat64;
+  last_period : opt text;
+  ledger : opt principal;
+  app_name : text;
+  cycles_usd_micro : nat64;
+  symbol : text;
+  cycles_total : nat64;
+};
+type EscrowReturn = record {
+  at : nat64;
+  to : Account;
+  block : nat64;
+  amount : nat64;
+};
+type InitArgs = record {
+  owner : opt principal;
+  core : opt principal;
+  // По умолчанию — SNS-W основной сети `qaa6y-5yaaa-aaaaa-aaafa-cai`.
+  sns_wasm : opt principal;
+};
+type LinkStart = record {
+  to : Account;
+  root : principal;
+  // Способ «окно приложения»: код для страницы `/time-connect` приложения.
+  window_code : text;
+  amount_text : opt text;
+  ledger : opt principal;
+  app_name : text;
+  // Способ «код-сумма»: перевести ровно эту сумму (в минимальных единицах) на `to`.
+  amount : opt nat64;
+  expires_at : nat64;
+  symbol : text;
+};
+type MyLink = record {
+  // Аккаунт человека в приложении (после привязки).
+  app_principal : opt principal;
+  status : text;
+  method : opt text;
+  // Незавершённая привязка.
+  pending : opt LinkStart;
+  cashback_units : nat64;
+  root : principal;
+  linked_at : opt nat64;
+  app_name : text;
+  symbol : text;
+  cycles_total : nat64;
+};
+type Report = record {
+  at : nat64;
+  // `processing`, `paid`, `partial`, `nothing`, `failed`, `unknown`.
+  status : text;
+  // Из них подтверждённые люди.
+  verified : nat32;
+  paid_units : nat64;
+  cycles_matched : nat64;
+  error : opt text;
+  // Строк в отчёте (всего, включая неподключённых — они отбрасываются и не хранятся).
+  entries : nat32;
+  // Строк с подключёнными людьми.
+  matched : nat32;
+  due_units : nat64;
+  block : opt nat64;
+};
+type ReportView = record { report : Report; period : text };
+type Result = variant { Ok : nat32; Err : text };
+type Result_1 = variant { Ok : nat; Err : text };
+type Result_2 = variant { Ok : MyLink; Err : text };
+type Result_3 = variant { Ok : LinkStart; Err : text };
+type Result_4 = variant { Ok : text; Err : text };
+type Result_5 = variant { Ok : EscrowReturn; Err : text };
+type Result_6 = variant { Ok; Err : text };
+type Result_7 = variant { Ok : AppView; Err : text };
+type Result_8 = variant { Ok : Report; Err : text };
+type Settings = record {
+  // Сумма-код не выдаётся повторно столько секунд после истечения
+  // (чтобы запоздалый перевод не привязал чужой аккаунт).
+  amount_quarantine_secs : nat64;
+  // После отвязки аккаунт приложения нельзя привязать к другому человеку столько секунд.
+  relink_cooldown_secs : nat64;
+  // Цена 10¹² циклов в micro-USD (циклы привязаны к XDR: 1 T ≈ 1 XDR ≈ 1,35 $).
+  usd_per_tcycles_micro : nat64;
+  // Минимальная ставка кешбэка, б.п. (решение 12.12.2026: 20% = 2000).
+  min_rate_bps : nat32;
+  // Обновлять каталог SNS раз в столько секунд.
+  catalog_refresh_secs : nat64;
+  // Подключать приложения и получать кешбэк могут только подтверждённые люди.
+  require_verified : bool;
+  // Максимум строк в одном отчёте приложения.
+  max_entries_per_report : nat32;
+  // Сколько живёт код привязки, сек.
+  code_ttl_secs : nat64;
+  // Приём новых привязок и отчётов остановлен.
+  paused : bool;
+};
+type StatsView = record {
+  catalog_refreshed_at : nat64;
+  owner : principal;
+  apps : nat64;
+  core : opt principal;
+  links : nat64;
+  settings : Settings;
+  sns_wasm : principal;
+  joined : nat64;
+  reports : nat64;
+};
+type TermsInput = record {
+  rate_bps : nat32;
+  reporters : vec principal;
+  token_usd_micro : nat64;
+};
+service : (opt InitArgs) -> {
+  admin_refresh_catalog : () -> (Result);
+  // Баланс эскроу приложения (запрос к его леджеру).
+  escrow_balance : (principal) -> (Result_1);
+  get_catalog : () -> (vec AppView) query;
+  // Эскроу-счёт приложения: сюда DAO приложения переводит бюджет кешбэка.
+  get_escrow_account : (principal) -> (Account) query;
+  // Счёт для перевода сумм-кодов (одинаков для всех токенов).
+  get_link_account : () -> (Account) query;
+  get_reports : (principal) -> (vec ReportView) query;
+  get_stats : () -> (StatsView) query;
+  // Сейф: здесь лежит весь замороженный кешбэк (во всех токенах).
+  get_vault_account : () -> (Account) query;
+  is_owner : () -> (bool) query;
+  // Проверить, пришёл ли перевод суммы-кода. Если да — записать связь.
+  link_check : (principal) -> (Result_2);
+  // Начать привязку: выдать сумму-код (если у токена есть индекс) и код окна.
+  // Повторный вызов, пока коды живы, возвращает те же коды.
+  link_start : (principal) -> (Result_3);
+  // Способ «окно приложения»: страница приложения вызывает метод от имени человека
+  // (caller — его principal в приложении) с кодом, который выдал `link_start`.
+  link_with_code : (text) -> (Result_4);
+  my_cashback : () -> (vec CashbackView) query;
+  my_links : () -> (vec MyLink) query;
+  // Вернуть остаток эскроу приложению, которое вышло из программы (`terms = None`).
+  // Только владелец; адрес — казна DAO приложения (указывает владелец по решению DAO).
+  // Возврат публично виден в каталоге (`last_return`).
+  owner_return_escrow : (principal, Account) -> (Result_5);
+  owner_set_core : (opt principal) -> (Result_6);
+  owner_set_settings : (Settings) -> (Result_6);
+  owner_set_sns_wasm : (principal) -> (Result_6);
+  // Условия участия приложения. `None` — вывести из программы (кешбэк больше не считается).
+  owner_set_terms : (principal, opt TermsInput) -> (Result_7);
+  // Отчёт приложения об активности за период (режим посредничества).
+  // 
+  // Принимается от канистр приложения (dapps из SNS root) или от доверенных отправителей
+  // из условий. Один отчёт на период. Строки неподключённых людей отбрасываются.
+  // Кешбэк = циклы × цена цикла × ставка / цена токена; выплачивается из эскроу одной
+  // суммой в сейф. Если эскроу не хватает — пропорционально, приложение «не платит».
+  report_activity : (principal, text, vec ActivityEntry) -> (Result_8);
+  // Отключить приложение (галочка снята). Кешбэк остаётся замороженным в сейфе.
+  unlink : (principal) -> (Result_6);
+}

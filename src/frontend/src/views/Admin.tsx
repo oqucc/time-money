@@ -422,121 +422,105 @@ function Params({ identity, data, refresh }: Props) {
           </div>
         )}
       </form>
-      <SavingsTermsEditor identity={identity} data={data} refresh={refresh} />
       <p className="muted params-treasury">
         {ru ? "Казна" : "Treasury"}: {timeString(data.stats.treasury_e8s, lang, 4)} TIME ·{" "}
         {ru ? "текущая скорость" : "current rate"} {percent(data.stats.k_ppm, lang, 1)}
       </p>
+      <SpeedReason data={data} />
+      <SavingsTermsInfo data={data} />
     </section>
   );
 }
 
 /**
- * Таблица сроков «Накопления»: доля банковской части генезиса, которая идёт бонусом.
- * Отдельная команда ядра (`owner_set_savings_terms`), но для владельца — тот же экран.
+ * Почему текущая скорость ниже максимума: максимум — это потолок, а саму скорость ставит
+ * регулятор по цене TIME. В безопасном режиме он её держит.
  */
-function SavingsTermsEditor({ identity, data, refresh }: Props) {
+function SpeedReason({ data }: { data: Props["data"] }) {
   const { lang } = useI18n();
-  const { busy, run } = useAction();
   const ru = lang === "ru";
-  const terms = data.stats.savings_terms;
-  const owner = data.role.is_owner;
-  const initial = useCallback(() => terms.map((x) => String(Number(x.share_ppm) / 10_000)), [terms]);
-  const [form, setForm] = useState<string[]>(initial);
-  const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    if (!editing) setForm(initial());
-  }, [initial, editing]);
-
-  const parsed = form.map((v) => {
-    const ppm = parseScaled(v, 4); // проценты × 10⁴ = ppm
-    return ppm !== null && ppm <= 1_000_000n ? ppm : null;
-  });
-  const invalid = parsed.some((x) => x === null);
-  const changed = parsed.some((x, i) => x !== null && x !== terms[i]?.share_ppm);
   const k = data.stats.k_ppm;
+  const kMax = data.stats.params.k_max_ppm;
+  if (k >= kMax) return null;
+  const reg = data.stats.regulator;
+  const usd = (micro: bigint) =>
+    "$" + (Number(micro) / 1_000_000).toLocaleString(ru ? "ru-RU" : "en-US", { maximumFractionDigits: 6 });
+  const head = ru
+    ? `Скорость ${percent(k, lang, 1)} ниже максимума ${percent(kMax, lang, 1)}. Максимум — это потолок: саму скорость ставит регулятор по цене TIME, и она равна максимуму, когда рыночная цена не ниже целевой.`
+    : `The rate ${percent(k, lang, 1)} is below the maximum ${percent(kMax, lang, 1)}. The maximum is a ceiling: the regulator sets the rate from the TIME price, and it equals the maximum when the market price is at or above the target.`;
+  let why: string;
+  if (reg.status.__kind__ === "SafeMode") {
+    why = ru
+      ? `Сейчас безопасный режим (${reg.status.SafeMode.replace(/\.$/, "")}) — скорость заморожена. Чтобы регулятор её пересчитал: введите свежую рыночную цену в блоке «Рыночная цена» и нажмите «Сделать шаг регулятора».`
+      : `Safe mode now (${reg.status.SafeMode.replace(/\.$/, "")}) — the rate is frozen. To let the regulator recompute it, enter a fresh market price and press “Run a regulator step”.`;
+  } else if (reg.status.__kind__ === "Active" && reg.last_price_usd_micro > 0n && reg.last_target_usd_micro > 0n) {
+    why = ru
+      ? `На последнем шаге цена ${usd(reg.last_price_usd_micro)} была ниже целевой ${usd(reg.last_target_usd_micro)}.`
+      : `At the last step the price ${usd(reg.last_price_usd_micro)} was below the target ${usd(reg.last_target_usd_micro)}.`;
+  } else {
+    why = ru ? "Нажмите «Сделать шаг регулятора», чтобы пересчитать скорость." : "Press “Run a regulator step” to recompute the rate.";
+  }
+  return (
+    <p className="muted small">
+      {head} {why}
+    </p>
+  );
+}
+
+/**
+ * Сроки «Накопления»: любой срок 1–20 лет, бонус = срок / 20 × доля банка, где доля
+ * банка = min(1 − скорость, запас банка), а запас банка = казна / время в обороте.
+ */
+function SavingsTermsInfo({ data }: { data: Props["data"] }) {
+  const { lang } = useI18n();
+  const ru = lang === "ru";
+  const st = data.stats;
+  const k = Number(st.k_ppm) / 1_000_000;
+  const kMax = Number(st.params.k_max_ppm) / 1_000_000;
+  const cap = Number(st.savings_bank_cap_ppm) / 1_000_000;
+  const shareAt = (speed: number) => Math.min(1 - speed, cap);
   const fmt = (n: number) => n.toLocaleString(ru ? "ru-RU" : "en-US", { maximumFractionDigits: 2 });
   const yearsLabel = (y: number) => (ru ? (y === 1 ? "1 год" : y < 5 ? `${y} года` : `${y} лет`) : `${y} ${y === 1 ? "year" : "years"}`);
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (invalid) return;
-    void run("terms", async () => {
-      const next = terms.map((x, i) => ({ years: x.years, share_ppm: parsed[i] as bigint }));
-      unwrap(await coreActor(identity).owner_set_savings_terms(next));
-      await refresh();
-      setEditing(false);
-      return ru ? "Таблица сроков «Накопления» сохранена" : "Savings terms saved";
-    });
-  };
-
+  const examples = [1, 2, 3, 5, 10, 15, 20];
+  const capBinds = cap < 1 - k;
   return (
-    <form className="terms-editor" onSubmit={submit}>
+    <div className="terms-editor">
       <h3 className="sub-title">{ru ? "Сроки «Накопления»" : "Savings terms"}</h3>
       <p className="muted small">
         {ru
-          ? "Какая доля банковской части генезиса (1 − скорость) идёт бонусом к вложенному времени, за весь срок. 100% — вся банковская доля."
-          : "Which share of the bank's part of genesis (1 − rate) is paid as a bonus on saved time, for the whole term. 100% is the entire bank share."}
+          ? "Любой срок от 1 до 20 лет. Бонус = вложено × срок / 20 × доля банка. Доля банка — это часть генезиса, которая идёт в банк времени (1 − скорость), но не больше запаса банка. Считается автоматически, настраивать не нужно."
+          : "Any term from 1 to 20 years. Bonus = saved × term / 20 × bank share. The bank share is the part of genesis that goes to the time bank (1 − rate), but no more than the bank's reserve. Computed automatically."}
+      </p>
+      <p className="muted small">
+        {ru
+          ? `Запас банка: казна ${timeString(st.treasury_e8s, lang, 2)} TIME на ${timeString(st.circulating_e8s, lang, 2)} TIME в обороте = ${fmt(cap * 100)}%. Бонус за 20 лет не больше этого — тогда банку хватит, даже если всё время в обороте разом вложат на 20 лет. Каждый вклад уменьшает и казну, и оборот, поэтому запас не тает.`
+          : `Bank reserve: treasury ${timeString(st.treasury_e8s, lang, 2)} TIME over ${timeString(st.circulating_e8s, lang, 2)} TIME in circulation = ${fmt(cap * 100)}%. The 20-year bonus never exceeds it, so the bank could pay even if all time in circulation were saved for 20 years at once. Each saving lowers both the treasury and the circulation, so the reserve does not shrink.`}
+        {capBinds && (ru ? " Сейчас бонус ограничен запасом банка." : " The bonus is capped by the reserve now.")}
       </p>
       <table className="table">
         <thead>
           <tr>
             <th scope="col">{ru ? "Срок" : "Term"}</th>
-            <th scope="col">{ru ? "Доля банковской части, %" : "Share of bank part, %"}</th>
-            <th scope="col" className="num">{ru ? "Бонус при цене на цели" : "Bonus at target price"}</th>
-            <th scope="col" className="num">{ru ? "Бонус сейчас" : "Bonus now"}</th>
+            <th scope="col" className="num">{ru ? "Часть доли банка" : "Part of bank share"}</th>
+            <th scope="col" className="num">
+              {ru ? `Бонус при максимальной скорости (${fmt(kMax * 100)}%)` : `Bonus at maximum rate (${fmt(kMax * 100)}%)`}
+            </th>
+            <th scope="col" className="num">
+              {ru ? `Бонус сейчас (скорость ${fmt(k * 100)}%)` : `Bonus now (rate ${fmt(k * 100)}%)`}
+            </th>
           </tr>
         </thead>
         <tbody>
-          {terms.map((t, i) => {
-            const share = parsed[i] !== null ? Number(parsed[i]) / 1_000_000 : null;
-            const atTarget = share !== null ? share * (1 - Number(data.stats.params.k_max_ppm) / 1_000_000) * 100 : null;
-            const now = share !== null ? share * (1 - Number(k) / 1_000_000) * 100 : null;
-            return (
-              <tr key={t.years}>
-                <td>{yearsLabel(t.years)}</td>
-                <td>
-                  <input
-                    className="cell"
-                    inputMode="decimal"
-                    value={form[i] ?? ""}
-                    disabled={!owner || busy !== null}
-                    aria-label={`${yearsLabel(t.years)}: ${ru ? "доля, %" : "share, %"}`}
-                    aria-invalid={parsed[i] === null}
-                    onChange={(e) => {
-                      setEditing(true);
-                      const next = [...form];
-                      next[i] = e.target.value;
-                      setForm(next);
-                    }}
-                  />
-                </td>
-                <td className="num">{atTarget !== null ? `+${fmt(atTarget)}%` : "—"}</td>
-                <td className="num">{now !== null ? `+${fmt(now)}%` : "—"}</td>
-              </tr>
-            );
-          })}
+          {examples.map((y) => (
+            <tr key={y}>
+              <td>{yearsLabel(y)}</td>
+              <td className="num">{fmt((y / 20) * 100)}%</td>
+              <td className="num">+{fmt((y / 20) * shareAt(kMax) * 100)}%</td>
+              <td className="num">+{fmt((y / 20) * shareAt(k) * 100)}%</td>
+            </tr>
+          ))}
         </tbody>
       </table>
-      {owner && (
-        <div className="params-actions">
-          <button className="btn btn-primary" disabled={busy !== null || invalid || !changed}>
-            {busy === "terms" ? (ru ? "Сохраняю…" : "Saving…") : ru ? "Сохранить сроки" : "Save terms"}
-          </button>
-          {editing && (
-            <button
-              type="button"
-              className="btn btn-quiet"
-              onClick={() => {
-                setEditing(false);
-                setForm(initial());
-              }}
-            >
-              {ru ? "Сбросить" : "Reset"}
-            </button>
-          )}
-        </div>
-      )}
-    </form>
+    </div>
   );
 }

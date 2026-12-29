@@ -5,7 +5,7 @@ import { execSync } from "node:child_process";
 
 const environment = process.env.ICP_ENVIRONMENT || "local";
 // Канистры, к которым обращается фронтенд.
-const CANISTERS = ["time_core", "ledger", "game_pineapple"];
+const CANISTERS = ["time_core", "ledger", "game_pineapple", "cashback"];
 
 // В dev-режиме Vite имитирует cookie `ic_env`, которую в продакшене ставит
 // канистра фронтенда: ID канистр + корневой ключ сети.
@@ -29,6 +29,7 @@ export default defineConfig(({ command }) => ({
     icpBindgen({ didFile: "../time_core/time_core.did", outDir: "./src/bindings" }),
     icpBindgen({ didFile: "../candid/icrc1_ledger.did", outDir: "./src/bindings" }),
     icpBindgen({ didFile: "../game_pineapple/game_pineapple.did", outDir: "./src/bindings" }),
+    icpBindgen({ didFile: "../cashback/cashback.did", outDir: "./src/bindings" }),
   ],
   ...(command === "serve" ? { server: devServerConfig() } : {}),
 }));
