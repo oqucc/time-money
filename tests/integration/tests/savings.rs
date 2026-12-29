@@ -264,7 +264,7 @@ fn saving_bonus_is_limited_by_treasury_reserve_and_donation_applies_to_payout() 
 /// Обновление работающей канистры (версия, работающая в сети, → эта; коммит — в ci.yml):
 /// открытое «Накопление» сохраняется целиком, начисленное — тоже, а скорость остаётся
 /// в границах и после обновления, и после шага регулятора. Ожидания для «старой» версии
-/// соответствуют коммиту cf781d9; при его смене в ci.yml их нужно сверить.
+/// соответствуют коммиту b37dc1a; при его смене в ci.yml их нужно сверить.
 #[test]
 fn migration_from_previous_version_keeps_savings_and_speed() {
     let Ok(old) = std::env::var("OLD_TIME_CORE_WASM") else {
