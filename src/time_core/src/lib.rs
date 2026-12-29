@@ -630,6 +630,31 @@ pub fn saving_share_ppm(years: u8) -> Option<u64> {
 }
 
 /// Все сроки с их долями — для статистики и интерфейса.
+/// Время в обороте: всё выпущенное (и уходящее в выпуск) минус сожжённое во вкладах.
+/// Именно его люди могут вложить в «Накопление» прямо сейчас.
+fn circulating_e8s(t: &Totals) -> u64 {
+    t.minted_e8s
+        .saturating_add(t.in_flight_e8s)
+        .saturating_add(t.unresolved_e8s)
+        .saturating_sub(t.savings_principal_e8s)
+}
+
+/// Запас банка: какую долю вклада банк может отдать бонусом за 20 лет, даже если всё
+/// время в обороте вложат на 20 лет одновременно: казна / оборот (не больше 100%).
+/// Каждый вклад с бонусом не выше этой доли не уменьшает её (казна и оборот убывают
+/// вместе), поэтому обещанное банк выплатит всем.
+pub fn bank_cap_ppm(treasury_e8s: u64, circulating_e8s: u64) -> u64 {
+    if circulating_e8s == 0 {
+        return PPM;
+    }
+    (treasury_e8s as u128 * PPM as u128 / circulating_e8s as u128).min(PPM as u128) as u64
+}
+
+/// Доля банка за 20 лет, которую «Накопление» даёт сейчас: (1 − k), но не больше запаса банка.
+fn savings_bank_share_ppm(k_ppm: u64, t: &Totals) -> u64 {
+    (PPM - k_ppm.min(PPM)).min(bank_cap_ppm(t.treasury_e8s, circulating_e8s(t)))
+}
+
 fn savings_terms_auto() -> Vec<SavingsTerm> {
     (1..=SAVING_MAX_YEARS).map(|years| SavingsTerm { years, share_ppm: saving_share_ppm(years).unwrap_or(0) }).collect()
 }
@@ -651,7 +676,12 @@ fn saving_quote(user: &User, amount: u64, years: u8, now: u64) -> Result<SavingP
         return Err("Сумма — не меньше 0,01 TIME".into());
     }
     let k = current_segment().k_ppm;
-    let nominal = (amount as u128 * share_ppm as u128 * (PPM - k.min(PPM)) as u128 / (PPM as u128 * PPM as u128)) as u64;
+    let t = totals();
+    let full_ppm = PPM - k.min(PPM);
+    let bank_ppm = savings_bank_share_ppm(k, &t);
+    let of = |ppm: u64| (amount as u128 * share_ppm as u128 * ppm as u128 / (PPM as u128 * PPM as u128)) as u64;
+    let nominal = of(full_ppm);
+    let by_bank = of(bank_ppm);
     let dur = years as u64 * NS_PER_YEAR;
     let cap_rate = (PPM - p.k_max_ppm.min(PPM)) as u128 * E8S_PER_TIME as u128 / PPM as u128; // e8s/час
     let used_rate: u128 = user
@@ -661,9 +691,16 @@ fn saving_quote(user: &User, amount: u64, years: u8, now: u64) -> Result<SavingP
         .map(|sv| sv.bonus_e8s as u128 * NS_PER_HOUR as u128 / sv.end.saturating_sub(sv.start).max(1) as u128)
         .sum();
     let by_cap = (cap_rate.saturating_sub(used_rate) * dur as u128 / NS_PER_HOUR as u128) as u64;
-    let treasury = totals().treasury_e8s;
+    let treasury = t.treasury_e8s;
     let mut bonus = nominal;
     let mut limited_by = None;
+    if bonus > by_bank {
+        bonus = by_bank;
+        limited_by = Some(
+            "Бонус ограничен запасом банка времени: его должно хватить, даже если всё время в обороте вложат на 20 лет"
+                .to_string(),
+        );
+    }
     if bonus > by_cap {
         bonus = by_cap;
         limited_by = Some("Бонус ограничен вашей личной долей банка времени".to_string());
@@ -1374,6 +1411,9 @@ fn get_stats() -> StatsView {
         donated_e8s: t.donated_e8s,
         donors: t.donors,
         savings_terms: savings_terms_auto(),
+        circulating_e8s: circulating_e8s(&t),
+        savings_bank_cap_ppm: bank_cap_ppm(t.treasury_e8s, circulating_e8s(&t)),
+        savings_bank_share_ppm: savings_bank_share_ppm(current_segment().k_ppm, &t),
     }
 }
 

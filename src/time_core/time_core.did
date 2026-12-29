@@ -196,9 +196,15 @@ type StatsView = record {
   donors : nat64;
   savings_outstanding_e8s : nat64;
   savings_principal_e8s : nat64;
+  // Доля банка за 20 лет сейчас: min(1 − k, запас банка), ppm. Бонус = вложено × срок/20 × эта доля.
+  savings_bank_share_ppm : nat64;
+  // Время в обороте (выпущено минус сожжено во вкладах), e8s.
+  circulating_e8s : nat64;
   unresolved_e8s : nat64;
   regulator : RegulatorState;
   server_time_ns : nat64;
+  // Запас банка: казна / оборот, ppm (не больше 1 000 000).
+  savings_bank_cap_ppm : nat64;
   ledger : opt principal;
   users : nat64;
   market : MarketPrice;

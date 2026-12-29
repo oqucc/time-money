@@ -42,6 +42,7 @@ export function SavingsPanel({
   identity,
   me,
   kPpm,
+  bankSharePpm,
   balance,
   lang,
   onDone,
@@ -49,6 +50,8 @@ export function SavingsPanel({
   identity: Identity;
   me: MeView;
   kPpm: bigint;
+  /** Доля банка за 20 лет сейчас: min(1 − k, запас банка), ppm (из get_stats). */
+  bankSharePpm: bigint;
   balance: bigint | null;
   lang: Lang;
   onDone: () => Promise<void>;
@@ -111,8 +114,10 @@ export function SavingsPanel({
     }
   };
 
-  // Бонус за весь срок при текущей скорости, %: срок / 20 × (1 − k).
-  const bank = Number(1_000_000n - kPpm) / 10_000; // банковская доля, %
+  // Бонус за весь срок, %: срок / 20 × доля банка, где доля банка = min(1 − k, запас банка).
+  const fullBank = Number(1_000_000n - kPpm) / 10_000; // банковская доля генезиса, %
+  const bank = Number(bankSharePpm) / 10_000; // сколько из неё банк может отдать сейчас, %
+  const capped = bank + 1e-9 < fullBank;
   const bonusPct = (y: number) => (bank * y) / MAX_YEARS;
   const pct = (v: number) => v.toLocaleString(lang === "ru" ? "ru-RU" : "en-US", { maximumFractionDigits: 2 });
   const nowNs = BigInt(Date.now()) * 1_000_000n;
@@ -188,6 +193,12 @@ export function SavingsPanel({
                 `Каждый год срока даёт одинаково: +${pct(bonusPct(1))}% (1/20 доли банка времени, сейчас ${pct(bank)}%). 20 лет — вся доля банка.`,
                 `Every year of the term earns the same: +${pct(bonusPct(1))}% (1/20 of the time bank share, now ${pct(bank)}%). 20 years — the whole bank share.`,
               )}
+              {capped &&
+                " " +
+                  L(
+                    `Доля банка в генезисе сейчас ${pct(fullBank)}%, но бонус ограничен запасом банка времени — чтобы его хватило всем, даже если всё время в обороте вложат на 20 лет.`,
+                    `The bank's share of genesis is ${pct(fullBank)}% now, but the bonus is capped by the time bank's reserve, so it would cover everyone even if all time in circulation were saved for 20 years.`,
+                  )}
             </small>
           </fieldset>
           <label className="field">

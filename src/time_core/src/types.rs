@@ -470,6 +470,12 @@ pub struct StatsView {
     pub donated_e8s: u64,
     pub donors: u64,
     pub savings_terms: Vec<SavingsTerm>,
+    /// Время в обороте (выпущено минус сожжено во вкладах), e8s.
+    pub circulating_e8s: u64,
+    /// Запас банка: казна / оборот, ppm (не больше 1 000 000).
+    pub savings_bank_cap_ppm: u64,
+    /// Доля банка за 20 лет сейчас: min(1 − k, запас банка), ppm. Бонус = вложено × срок/20 × эта доля.
+    pub savings_bank_share_ppm: u64,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug)]

@@ -331,6 +331,53 @@ fn saving_terms_are_one_to_twenty_years_linear() {
     assert!(r.unwrap_err().contains("автоматически"));
 }
 
+/// Бонус ограничен запасом банка: казна / время в обороте. Даже если всё время в обороте
+/// вложат на 20 лет одновременно, банк выплатит всем — и запас после вкладов не падает.
+#[test]
+fn saving_bonus_is_capped_by_bank_reserve_over_circulation() {
+    let env = setup_with(wasm("TIME_CORE_WASM"));
+    env.human(alice(), "h-a");
+    env.human(bob(), "h-b");
+    env.advance(20 * HOUR);
+    env.claim(alice()).unwrap(); // 16 TIME у Алисы, казна +4
+    env.claim(bob()).unwrap(); // 16 TIME у Боба, казна +4
+    let s = env.stats();
+    assert_eq!(s.circulating_e8s, 32 * TIME);
+    approx(s.treasury_e8s, 8 * TIME, TIME / 100);
+    approx(s.savings_bank_cap_ppm, 250_000, 1_000);
+    assert_eq!(s.savings_bank_share_ppm, 200_000, "при k = 0,8 запас 25% не мешает: доля банка 20%");
+
+    // Цена TIME упала: скорость 20% → доля банка в генезисе 80%, но запас банка лишь ~25%.
+    let mut p = s.params;
+    p.k_min_ppm = 10_000;
+    p.k_max_ppm = 200_000;
+    let r: Result<(), String> = env.call(owner(), "owner_set_params", encode_one(p).unwrap());
+    r.unwrap();
+    let s = env.stats();
+    assert_eq!(s.k_ppm, 200_000);
+    assert_eq!(s.savings_bank_share_ppm, s.savings_bank_cap_ppm, "бонус ограничен запасом");
+    let cap = s.savings_bank_cap_ppm;
+
+    let q: Result<SavingPreview, String> = env.query(alice(), "preview_saving", encode_args((10 * TIME, 20u8)).unwrap());
+    let q = q.unwrap();
+    assert_eq!(q.bonus_nominal_e8s, 8 * TIME, "без ограничения было бы 80%");
+    assert_eq!(q.bonus_e8s, 10 * TIME * cap / 1_000_000);
+    assert!(q.limited_by.unwrap().contains("запасом банка"));
+
+    // Оба вкладывают всё на 20 лет: банку хватает на обоих, запас не падает.
+    for who in [alice(), bob()] {
+        let amount = env.wallet(who) - FEE;
+        env.approve(who, amount);
+        let before = env.stats();
+        let sv = env.open(who, amount, 20).unwrap();
+        assert!(sv.saving.bonus_e8s <= before.treasury_e8s);
+        let after = env.stats();
+        assert!(after.savings_bank_cap_ppm + 1 >= before.savings_bank_cap_ppm, "запас банка не тает");
+    }
+    let s = env.stats();
+    assert!(s.savings_bonus_e8s <= 8 * TIME + TIME / 100, "бонусы не больше казны");
+}
+
 /// Новый потолок скорости применяется сразу и держится даже в безопасном режиме
 /// (здесь: нет рыночной цены и корзины — регулятор не может посчитать k).
 #[test]

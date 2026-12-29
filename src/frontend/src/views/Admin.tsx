@@ -422,42 +422,92 @@ function Params({ identity, data, refresh }: Props) {
           </div>
         )}
       </form>
-      <SavingsTermsInfo data={data} />
       <p className="muted params-treasury">
         {ru ? "Казна" : "Treasury"}: {timeString(data.stats.treasury_e8s, lang, 4)} TIME ·{" "}
         {ru ? "текущая скорость" : "current rate"} {percent(data.stats.k_ppm, lang, 1)}
       </p>
+      <SpeedReason data={data} />
+      <SavingsTermsInfo data={data} />
     </section>
   );
 }
 
 /**
- * Сроки «Накопления» больше не настраиваются: любой срок 1–20 лет, бонус = срок / 20 × (1 − скорость).
- * Здесь — только пояснение и примеры при цене на цели и сейчас.
+ * Почему текущая скорость ниже максимума: максимум — это потолок, а саму скорость ставит
+ * регулятор по цене TIME. В безопасном режиме он её держит.
+ */
+function SpeedReason({ data }: { data: Props["data"] }) {
+  const { lang } = useI18n();
+  const ru = lang === "ru";
+  const k = data.stats.k_ppm;
+  const kMax = data.stats.params.k_max_ppm;
+  if (k >= kMax) return null;
+  const reg = data.stats.regulator;
+  const usd = (micro: bigint) =>
+    "$" + (Number(micro) / 1_000_000).toLocaleString(ru ? "ru-RU" : "en-US", { maximumFractionDigits: 6 });
+  const head = ru
+    ? `Скорость ${percent(k, lang, 1)} ниже максимума ${percent(kMax, lang, 1)}. Максимум — это потолок: саму скорость ставит регулятор по цене TIME, и она равна максимуму, когда рыночная цена не ниже целевой.`
+    : `The rate ${percent(k, lang, 1)} is below the maximum ${percent(kMax, lang, 1)}. The maximum is a ceiling: the regulator sets the rate from the TIME price, and it equals the maximum when the market price is at or above the target.`;
+  let why: string;
+  if (reg.status.__kind__ === "SafeMode") {
+    why = ru
+      ? `Сейчас безопасный режим (${reg.status.SafeMode.replace(/\.$/, "")}) — скорость заморожена. Чтобы регулятор её пересчитал: введите свежую рыночную цену в блоке «Рыночная цена» и нажмите «Сделать шаг регулятора».`
+      : `Safe mode now (${reg.status.SafeMode.replace(/\.$/, "")}) — the rate is frozen. To let the regulator recompute it, enter a fresh market price and press “Run a regulator step”.`;
+  } else if (reg.status.__kind__ === "Active" && reg.last_price_usd_micro > 0n && reg.last_target_usd_micro > 0n) {
+    why = ru
+      ? `На последнем шаге цена ${usd(reg.last_price_usd_micro)} была ниже целевой ${usd(reg.last_target_usd_micro)}.`
+      : `At the last step the price ${usd(reg.last_price_usd_micro)} was below the target ${usd(reg.last_target_usd_micro)}.`;
+  } else {
+    why = ru ? "Нажмите «Сделать шаг регулятора», чтобы пересчитать скорость." : "Press “Run a regulator step” to recompute the rate.";
+  }
+  return (
+    <p className="muted small">
+      {head} {why}
+    </p>
+  );
+}
+
+/**
+ * Сроки «Накопления»: любой срок 1–20 лет, бонус = срок / 20 × доля банка, где доля
+ * банка = min(1 − скорость, запас банка), а запас банка = казна / время в обороте.
  */
 function SavingsTermsInfo({ data }: { data: Props["data"] }) {
   const { lang } = useI18n();
   const ru = lang === "ru";
-  const k = Number(data.stats.k_ppm) / 1_000_000;
-  const kMax = Number(data.stats.params.k_max_ppm) / 1_000_000;
+  const st = data.stats;
+  const k = Number(st.k_ppm) / 1_000_000;
+  const kMax = Number(st.params.k_max_ppm) / 1_000_000;
+  const cap = Number(st.savings_bank_cap_ppm) / 1_000_000;
+  const shareAt = (speed: number) => Math.min(1 - speed, cap);
   const fmt = (n: number) => n.toLocaleString(ru ? "ru-RU" : "en-US", { maximumFractionDigits: 2 });
   const yearsLabel = (y: number) => (ru ? (y === 1 ? "1 год" : y < 5 ? `${y} года` : `${y} лет`) : `${y} ${y === 1 ? "year" : "years"}`);
   const examples = [1, 2, 3, 5, 10, 15, 20];
+  const capBinds = cap < 1 - k;
   return (
     <div className="terms-editor">
       <h3 className="sub-title">{ru ? "Сроки «Накопления»" : "Savings terms"}</h3>
       <p className="muted small">
         {ru
-          ? "Любой срок от 1 до 20 лет. Бонус = вложено × срок / 20 × (1 − скорость генезиса): банковская доля распределяется на 20 лет поровну, каждый год срока даёт одинаково, 20 лет — вся доля. Считается автоматически, настраивать не нужно."
-          : "Any term from 1 to 20 years. Bonus = saved × term / 20 × (1 − genesis rate): the bank share is spread evenly over 20 years, every year of the term earns the same, 20 years gets the whole share. Computed automatically."}
+          ? "Любой срок от 1 до 20 лет. Бонус = вложено × срок / 20 × доля банка. Доля банка — это часть генезиса, которая идёт в банк времени (1 − скорость), но не больше запаса банка. Считается автоматически, настраивать не нужно."
+          : "Any term from 1 to 20 years. Bonus = saved × term / 20 × bank share. The bank share is the part of genesis that goes to the time bank (1 − rate), but no more than the bank's reserve. Computed automatically."}
+      </p>
+      <p className="muted small">
+        {ru
+          ? `Запас банка: казна ${timeString(st.treasury_e8s, lang, 2)} TIME на ${timeString(st.circulating_e8s, lang, 2)} TIME в обороте = ${fmt(cap * 100)}%. Бонус за 20 лет не больше этого — тогда банку хватит, даже если всё время в обороте разом вложат на 20 лет. Каждый вклад уменьшает и казну, и оборот, поэтому запас не тает.`
+          : `Bank reserve: treasury ${timeString(st.treasury_e8s, lang, 2)} TIME over ${timeString(st.circulating_e8s, lang, 2)} TIME in circulation = ${fmt(cap * 100)}%. The 20-year bonus never exceeds it, so the bank could pay even if all time in circulation were saved for 20 years at once. Each saving lowers both the treasury and the circulation, so the reserve does not shrink.`}
+        {capBinds && (ru ? " Сейчас бонус ограничен запасом банка." : " The bonus is capped by the reserve now.")}
       </p>
       <table className="table">
         <thead>
           <tr>
             <th scope="col">{ru ? "Срок" : "Term"}</th>
-            <th scope="col" className="num">{ru ? "Доля банковской части" : "Share of bank part"}</th>
-            <th scope="col" className="num">{ru ? "Бонус при цене на цели" : "Bonus at target price"}</th>
-            <th scope="col" className="num">{ru ? "Бонус сейчас" : "Bonus now"}</th>
+            <th scope="col" className="num">{ru ? "Часть доли банка" : "Part of bank share"}</th>
+            <th scope="col" className="num">
+              {ru ? `Бонус при максимальной скорости (${fmt(kMax * 100)}%)` : `Bonus at maximum rate (${fmt(kMax * 100)}%)`}
+            </th>
+            <th scope="col" className="num">
+              {ru ? `Бонус сейчас (скорость ${fmt(k * 100)}%)` : `Bonus now (rate ${fmt(k * 100)}%)`}
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -465,8 +515,8 @@ function SavingsTermsInfo({ data }: { data: Props["data"] }) {
             <tr key={y}>
               <td>{yearsLabel(y)}</td>
               <td className="num">{fmt((y / 20) * 100)}%</td>
-              <td className="num">+{fmt((y / 20) * (1 - kMax) * 100)}%</td>
-              <td className="num">+{fmt((y / 20) * (1 - k) * 100)}%</td>
+              <td className="num">+{fmt((y / 20) * shareAt(kMax) * 100)}%</td>
+              <td className="num">+{fmt((y / 20) * shareAt(k) * 100)}%</td>
             </tr>
           ))}
         </tbody>
